@@ -1,0 +1,25 @@
+# Rebuildable / platform-specific — reinstall with `npm install` and `npm run build`.
+# (better-sqlite3's native binary is OS-specific, so committing node_modules
+#  would break the app on another machine.)
+node_modules
+.next
+next-env.d.ts
+tsconfig.tsbuildinfo
+
+# Secrets. `.env.local` holds live provider keys and must never be committed.
+# `.env.example` is the tracked template.
+.env
+.env.local
+.env.*.local
+
+# User data. Photos of the user, generated looks, videos, exports, the SQLite
+# database and logs all live here. Nothing in this directory belongs in git.
+data/
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Local work artifacts from the readiness audit
+docs/audit/

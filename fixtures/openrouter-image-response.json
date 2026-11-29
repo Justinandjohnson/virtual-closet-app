@@ -1,0 +1,15 @@
+{
+  "created": 1748372400,
+  "data": [
+    {
+      "b64_json": "BASE64PLACEHOLDER",
+      "media_type": "image/png"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 4175,
+    "total_tokens": 4175,
+    "cost": 0.04
+  }
+}
