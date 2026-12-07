@@ -23,8 +23,40 @@ it into an eight-second video.*
 
 Upload a selfie, add clothes, ask for a look. The app tags each garment, builds
 the outfit body-part by body-part, and generates you wearing it in whatever
-setting you name. You can drive the whole thing by typing to the agent, or by
-talking to it.
+setting you name.
+
+## Talk to it
+
+You don't have to drive the app by hand. The agent at the bottom of the screen
+does the whole thing — you just describe the look.
+
+```
+I want to dress like a black cowboy.
+```
+
+It searches Pinterest, imports the pieces into your closet, picks one photo per
+body part, renders the try-on, and drops you into a scene you name:
+
+```
+Put me in a dusty desert at golden hour.
+Turn that into a short video.
+```
+
+Other things you can say:
+
+- "What's in my closet?" — it reads your items back, with colours and materials.
+- "Critique this fit." — it looks at what you're wearing and says what works.
+- "Swap the boots for something lighter."
+- "Make it a black-tie look instead."
+- "Use only single-garment photos." — no cut-outs from outfit photos.
+
+It will also retag an item, delete a fit, or animate an existing look. Spend
+caps stop a runaway loop from draining your credit — see `.env.example`.
+
+Voice works the same way, if you set an `OPENAI_API_KEY`: press the mic and
+talk instead of typing.
+
+More in [docs/AGENT.md](docs/AGENT.md).
 
 ## Run it
 
