@@ -20,6 +20,7 @@ export interface VideoRow {
   drift_score: number | null;
   output_path: string | null;
   cost_usd: number | null;
+  params: string; // JSON
   created_at: string;
   look_image_path: string | null;
   recipe_name: string | null;
@@ -35,6 +36,7 @@ export interface VideoApiShape {
   error: string | null;
   driftScore: number | null;
   costUsd: number | null;
+  params: Record<string, unknown>;
   createdAt: string;
   outputUrl: string | null;
   lookImageUrl: string | null;
@@ -52,6 +54,7 @@ export function toVideo(v: VideoRow): VideoApiShape {
     error: v.error,
     driftScore: v.drift_score,
     costUsd: v.cost_usd,
+    params: parseJson<Record<string, unknown>>(v.params || '{}', {}),
     createdAt: v.created_at,
     outputUrl: v.output_path ? fileUrl('outputs', v.output_path) : null,
     lookImageUrl: v.look_image_path ? fileUrl('outputs', v.look_image_path) : null,
@@ -144,14 +147,18 @@ export async function runVideoJob(jobId: number): Promise<void> {
     const result = await provider.generate(input);
 
     const bytes = Buffer.from(result.bytesBase64, 'base64');
-    // Browsers start HTTP playback instantly when the moov atom is at the front
-    // (fast-start). Veo/OpenRouter muxes moov at the END, which stalls the
+    // Browsers start HTTP playback instantly when the moov atom is at the front    // (fast-start). Veo/OpenRouter muxes moov at the END, which stalls the
     // <video> player. Remux mp4s; SVG outputs pass through untouched.
     const finalBytes = result.contentType.includes('svg') ? bytes : fastStartMp4(bytes);
     const saved = saveOutput(finalBytes, result.contentType.includes('svg') ? 'video.svg' : 'video.mp4');
 
-    db.prepare("UPDATE video_job SET status = 'succeeded', output_path = ?, drift_score = ?, cost_usd = ?, model = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(saved.path, result.driftScore, result.costUsd, result.model, jobId);
+    db.prepare("UPDATE video_job SET status = 'succeeded', output_path = ?, drift_score = ?, cost_usd = ?, model = ?, params = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(saved.path, result.driftScore, result.costUsd, result.model, JSON.stringify({
+        ...result.meta,
+        motionPrompt: input.motionPrompt,
+        outfitSummary: input.outfitSummary,
+        bodyProfile: input.bodyProfile,
+      }), jobId);
     recordOperation(job.operation_id || '', 'makeVideo', 'completed', { jobId }, jobId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

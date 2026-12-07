@@ -1,7 +1,10 @@
 import { logCall } from './logger';
 import type { TryOnInput } from './providers/types';
+import { cfg } from './settings';
 
-const PROMPT_MODEL = process.env.OPENROUTER_PROMPT_MODEL || 'deepseek/deepseek-v4-flash-vision-exp';
+function promptModel(): string {
+  return cfg('OPENROUTER_PROMPT_MODEL') || 'deepseek/deepseek-v4-flash-vision-exp';
+}
 
 interface AgentResult {
   prompt: string;
@@ -14,7 +17,7 @@ interface AgentResult {
 // stays grounded in the actual items. Failures are surfaced instead of silently
 // substituting a different prompt path.
 export async function agentTryOnPrompt(input: TryOnInput): Promise<AgentResult> {
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = cfg('OPENROUTER_API_KEY');
   if (!key) throw new Error('OPENROUTER_API_KEY is not configured; prompt generation did not run.');
 
   const itemLines = input.slots
@@ -59,7 +62,7 @@ export async function agentTryOnPrompt(input: TryOnInput): Promise<AgentResult> 
     '- When an item is labeled "WHOLE OUTFIT", that single image contains the entire completed outfit (top, bottom, footwear, accessories) worn together: extract EVERY article and dress the person in the full combination exactly as shown, item for item. Do not drop any piece.',
     '- When items are labeled by BODY PART, EVERY item must appear on the person, each worn on its labeled part (shirt=upper body top, pants=legs, shoes=feet, outerwear=over the top, hat=head, etc.). Each image maps to the body part named next to it. Do not omit or swap any item.',
     '- Use every detail above (colors, materials, descriptions) so the model renders the exact garments on the person.',
-    '- Do not invent extra logos, text, or garments.',
+    '- Do not invent extra logos, text, or garments - no belt, jewellery, hat, or accessory that is not in the garment images.',
     '- Output ONLY the prompt, no markdown, no quotes, no preamble.',
   ].join('\n');
 
@@ -90,18 +93,23 @@ export async function agentTryOnPrompt(input: TryOnInput): Promise<AgentResult> 
         'X-OpenRouter-Title': 'Virtual Closet',
       },
       body: JSON.stringify({
-        model: PROMPT_MODEL,
+        model: promptModel(),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
         ],
         temperature: 0.5,
-        max_tokens: 700,
+        max_tokens: 2000,
+        // The configured model is a reasoning model: with a small max_tokens it
+        // spends the whole budget on hidden reasoning and returns empty content
+        // (finish_reason "length"), which made every try-on fail. This step needs
+        // no reasoning, so disable it and leave headroom for the prompt itself.
+        reasoning: { enabled: false },
       }),
     });
     if (!res.ok) {
       const txt = (await res.text()).slice(0, 200);
-      logCall('prompt', 'build', { model: PROMPT_MODEL, ms: Date.now() - t0, ok: false, error: `HTTP ${res.status}: ${txt}` });
+      logCall('prompt', 'build', { model: promptModel(), ms: Date.now() - t0, ok: false, error: `HTTP ${res.status}: ${txt}` });
       throw new Error(`Prompt generation failed (${res.status}): ${txt}`);
     }
     const data = await res.json();
@@ -110,10 +118,10 @@ export async function agentTryOnPrompt(input: TryOnInput): Promise<AgentResult> 
     // Validate BEFORE writing a success record, so an empty completion is never
     // logged as ok and then thrown.
     if (!content || typeof content !== 'string' || content.trim().length < 30) {
-      logCall('prompt', 'build', { model: PROMPT_MODEL, ms: Date.now() - t0, ok: false, error: 'empty completion' });
+      logCall('prompt', 'build', { model: promptModel(), ms: Date.now() - t0, ok: false, error: 'empty completion' });
       throw new Error('Prompt generation returned an empty or incomplete result.');
     }
-    logCall('prompt', 'build', { model: PROMPT_MODEL, ms: Date.now() - t0, ok: true, cost: costUsd ?? undefined });
+    logCall('prompt', 'build', { model: promptModel(), ms: Date.now() - t0, ok: true, cost: costUsd ?? undefined });
     return { prompt: content.trim(), agent: true, costUsd };
   } finally {
     clearTimeout(timer);

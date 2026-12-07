@@ -3,6 +3,7 @@ import { loadMemory } from '@/lib/memory';
 import { log, logCall } from '@/lib/logger';
 import { REALTIME_TOOLS } from '@/lib/realtimeTools';
 import { buildAppState, type UiState } from '@/lib/appState';
+import { cfg } from '@/lib/settings';
 
 // Unified-interface Realtime session broker: the browser sends its WebRTC SDP
 // offer; this server exchanges it for an OpenAI Realtime answer using the
@@ -120,7 +121,7 @@ function readAppState(value: unknown): UiState {
 
 export async function POST(req: NextRequest) {
   const t0 = Date.now();
-  const key = process.env.OPENAI_API_KEY;
+  const key = cfg('OPENAI_API_KEY');
   if (!key) {
     return NextResponse.json({ error: 'OPENAI_API_KEY is not set on the server' }, { status: 503 });
   }
@@ -182,8 +183,8 @@ export async function POST(req: NextRequest) {
 
   const memoryLines = memory.map((m) => `${m.role}: ${m.content}`).join('\n');
 
-  const model = process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1';
-  const voice = process.env.OPENAI_REALTIME_VOICE || 'marin';
+  const model = cfg('OPENAI_REALTIME_MODEL') || 'gpt-realtime-2.1';
+  const voice = cfg('OPENAI_REALTIME_VOICE') || 'marin';
   const instructions = [
     'You are the stylist voice agent for a virtual-closet try-on app. You speak, you can SEE what is on screen, and you can CONTROL every part of the app with tools.',
     stateIsKnown

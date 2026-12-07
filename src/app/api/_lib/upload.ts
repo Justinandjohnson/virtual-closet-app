@@ -31,6 +31,40 @@ const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'he
 
 // Sniff real photo containers. SVG, GIF, video and anything else is rejected:
 // /api/files renders these bytes same-origin, and an uploaded SVG is stored XSS.
+// Pixel size, read straight from the container header. Used to reject things
+// that are technically images but are not photos of anything (Pinterest serves
+// a 256x256 gradient sprite for some pins, which would otherwise land in the
+// closet as a garment). Returns null when the format is not one we parse.
+export function imageDims(buffer: Buffer): { width: number; height: number } | null {
+  // PNG: IHDR is the first chunk, width/height are big-endian at 16 and 20.
+  if (buffer.length >= 24 && buffer[0] === 0x89 && buffer.toString('latin1', 12, 16) === 'IHDR') {
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  }
+  // JPEG: walk the marker chain to the first Start Of Frame segment.
+  if (buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buffer.length) {
+      if (buffer[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = buffer[i + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      const len = buffer.readUInt16BE(i + 2);
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) {
+        return { width: buffer.readUInt16BE(i + 7), height: buffer.readUInt16BE(i + 5) };
+      }
+      if (len < 2) break;
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
 export function sniffPhoto(buffer: Buffer): Photo | null {
   if (
     buffer.length >= 8 &&

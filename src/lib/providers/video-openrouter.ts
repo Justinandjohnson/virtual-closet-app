@@ -1,5 +1,6 @@
 import { readFile, mimeForName } from '../storage';
 import type { VideoGenerationProvider, VideoTryOnInput, VideoTryOnResult } from './types';
+import { cfg } from '../settings';
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -38,17 +39,17 @@ function nearestDuration(want: number, options: number[]): number {
 }
 
 export function createOpenRouterVideoProvider(): VideoGenerationProvider {
-  // Default to a 10-second clip on a model that supports image-to-video at 10s.
-  const model = process.env.OPENROUTER_VIDEO_MODEL || 'kwaivgi/kling-v3.0-std';
-  const wantDuration = Number(process.env.OPENROUTER_VIDEO_DURATION || '10') || 10;
-  const wantResolution = process.env.OPENROUTER_VIDEO_RESOLUTION || '720p';
+  // Default to the 8-second clip veo-3.1-lite supports (4/6/8 only).
+  const model = cfg('OPENROUTER_VIDEO_MODEL') || 'google/veo-3.1-lite';
+  const wantDuration = Number(cfg('OPENROUTER_VIDEO_DURATION') || '8') || 8;
+  const wantResolution = cfg('OPENROUTER_VIDEO_RESOLUTION') || '720p';
   const name = 'openrouter';
 
   return {
     name,
     model,
     async generate(input: VideoTryOnInput): Promise<VideoTryOnResult> {
-      const key = process.env.OPENROUTER_API_KEY;
+      const key = cfg('OPENROUTER_API_KEY');
       if (!key) throw new Error('OPENROUTER_API_KEY is not set');
 
       const lookBuf = readFile('outputs', input.lookImagePath);
@@ -76,6 +77,8 @@ export function createOpenRouterVideoProvider(): VideoGenerationProvider {
         '- Keep the person identity, face, skin tone, body proportions, pose, and clothing exactly as in the first frame — no changes to the person or garments.',
         '- Preserve garment colors, fabric, patterns, and fit identical to the source outfit.',
         '- Keep the same background and lighting as the first frame; no added people or objects.',
+        '- Do NOT add, invent, or reveal any accessory that is not visible in the first frame — no belt, buckle, hat, jewellery, bag, or glasses. If the waist reads as plain, leave it plain.',
+        '- Keep the full body in frame with the same framing and distance as the first frame; do not cut to a tighter shot.',
         '- Smooth natural movement only; no morphing, distortion, or text.',
       ]
         .filter(Boolean)
@@ -145,7 +148,7 @@ export function createOpenRouterVideoProvider(): VideoGenerationProvider {
         bytesBase64: bytes.toString('base64'),
         costUsd: usage.cost,
         driftScore: undefined,
-        meta: { jobId: job.id, generationId: status.generation_id },
+        meta: { jobId: job.id, generationId: status.generation_id, duration, resolution, aspectRatio: '9:16' },
       };
     },
   };

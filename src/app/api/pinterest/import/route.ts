@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { saveUpload, uploadNameFor, fileUrl } from '@/lib/storage';
 import { searchPinterest, boardPins } from '@/lib/pinterest';
 import { logCall } from '@/lib/logger';
-import { MAX_REMOTE_BYTES, readCapped, sniffPhoto, type Photo } from '@/app/api/_lib/upload';
+import { MAX_REMOTE_BYTES, imageDims, readCapped, sniffPhoto, type Photo } from '@/app/api/_lib/upload';
 import { assertPublicUrl, BlockedUrlError, fetchPublic } from '@/app/api/_lib/urls';
 import { trackDecompose, trackTagging } from '@/app/api/_lib/work';
 import { errText, redactSecrets } from '@/app/api/_lib/guards';
@@ -128,6 +128,14 @@ export async function POST(req: NextRequest) {
       }
       const photo = await download(pin.imageUrl);
       if (!photo) continue;
+      // Pinterest sometimes returns a small placeholder sprite instead of a pin
+      // (observed: a 256x256 gradient PNG). A real garment photo is large, so a
+      // tiny frame is not a garment — drop it rather than tag it as "other".
+      const dims = imageDims(photo.buffer);
+      if (dims && Math.min(dims.width, dims.height) < 400) {
+        logCall('pinterest', 'skip-small', { detail: { w: dims.width, h: dims.height } });
+        continue;
+      }
       // Compute the hashed name first so an already-imported image is skipped,
       // and identical pins never create duplicate closet items.
       const name = uploadNameFor(photo.buffer, `pin${photo.ext}`);

@@ -23,3 +23,10 @@ Thumbs.db
 
 # Local work artifacts from the readiness audit
 docs/audit/
+
+# Brag film working files (screen recordings, segments, render cache).
+# The finished film lives in brag-output/brag.mp4 and docs/demo/.
+brag-output/capture/
+brag-output/composition/
+brag-output/rec*/
+brag-output/brag.mp4

@@ -7,6 +7,7 @@ import { readFile, saveUpload, mimeForName, dataUrlFromBuffer, resolveFilePath }
 import { CATEGORIES } from './types';
 import { logCall } from './logger';
 import { reindexItem } from './closetSearch';
+import { cfg } from './settings';
 
 // A whole-outfit photo can contain several garments. `decomposeImage` asks a
 // grounding vision model for one bounding box + tags per garment, then crops
@@ -133,9 +134,9 @@ function cropGarment(source: string, bbox: [number, number, number, number], idx
 // Ask the vision model to ground every visible garment in the image and return
 // each with a bounding box, tags, and a short description.
 export async function decomposeImage(imagePath: string): Promise<Breakdown> {
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = cfg('OPENROUTER_API_KEY');
   if (!key) throw new Error('OPENROUTER_API_KEY is not set');
-  const model = process.env.OPENROUTER_DECOMPOSE_MODEL || DEFAULT_MODEL;
+  const model = cfg('OPENROUTER_DECOMPOSE_MODEL') || DEFAULT_MODEL;
 
   // Send the FULL-resolution image so the model's pixel bounding boxes line up
   // exactly with the file we crop from. (Downscaling the input shifted every

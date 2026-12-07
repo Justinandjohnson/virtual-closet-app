@@ -6,8 +6,10 @@ const PRESERVATION = [
   'the remaining reference images are clothing items only: copy only the garments (fit, color, fabric, pattern, shape), and never any person, face, body, or background from them',
   'those clothing images may show other models wearing the clothes in shops or other scenes — ignore those people entirely, take only the clothing',
   'keep each clothing item visually identical to its source image: same color, fabric, pattern, and shape',
-  'natural standing full-body pose, neutral studio background, realistic photo',
+  'full body head to toe in frame, camera pulled back far enough that head, hands and feet are all visible and nothing is cropped',
+  'natural standing full-body pose, realistic photo',
   'do not add text or logos that are not present in the source items',
+  'no belt, belt buckle, sash, hat, cap, badge, jewellery, bag, or accessory that is not one of the garments listed above — leave the waist plain if no belt was selected, and never add a hat unless a hat was assigned',
 ];
 
 export function buildTryOnPrompt(input: TryOnInput): string {

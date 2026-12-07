@@ -1,4 +1,5 @@
 import type { MissingItem, StylistProvider, StylistRequest, StylistSuggestion } from './types';
+import { cfg } from '../settings';
 
 interface LlmSuggestion {
   name: string;
@@ -12,14 +13,14 @@ interface LlmResponse {
 }
 
 export function createOpenRouterStylistProvider(): StylistProvider {
-  const model = process.env.OPENROUTER_STYLIST_MODEL || 'deepseek/deepseek-v4-flash-vision-exp';
+  const model = cfg('OPENROUTER_STYLIST_MODEL') || 'deepseek/deepseek-v4-flash-vision-exp';
   const name = 'openrouter';
 
   return {
     name,
     model,
     async suggest(request: StylistRequest): Promise<StylistSuggestion[]> {
-      const key = process.env.OPENROUTER_API_KEY;
+      const key = cfg('OPENROUTER_API_KEY');
       if (!key) throw new Error('OPENROUTER_API_KEY is not set');
 
       const owned = new Map<number, { id: number; category: string }>();

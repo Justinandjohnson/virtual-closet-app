@@ -4,6 +4,7 @@ import { smallDataUrl } from '../thumbs';
 import { buildTryOnPrompt } from '../prompt';
 import { logCall } from '../logger';
 import type { TryOnInput, TryOnProvider, TryOnResult } from './types';
+import { cfg } from '../settings';
 
 const ENDPOINT = 'https://openrouter.ai/api/v1/images';
 const MODELS_ENDPOINT = 'https://openrouter.ai/api/v1/images/models';
@@ -36,7 +37,7 @@ async function getCapabilities(model: string): Promise<Capabilities> {
   if (hit) return hit;
 
   const caps: Capabilities = { hasQuality: false, hasSeed: false, inputReferencesMax: 16 };
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = cfg('OPENROUTER_API_KEY');
   try {
     if (key) {
       const res = await fetch(`${MODELS_ENDPOINT}/${model}/endpoints`, {
@@ -76,7 +77,7 @@ function readAsDataUrl(kind: 'uploads' | 'outputs', name: string): string | null
 }
 
 export function createOpenRouterProvider(): TryOnProvider {
-  const model = process.env.OPENROUTER_IMAGE_MODEL || DEFAULT_MODEL;
+  const model = cfg('OPENROUTER_IMAGE_MODEL') || DEFAULT_MODEL;
 
   async function doGenerate(input: TryOnInput, apiKey: string): Promise<TryOnResult> {
       const genStart = Date.now();
@@ -176,7 +177,7 @@ export function createOpenRouterProvider(): TryOnProvider {
     name: 'openrouter',
     model,
     async generate(input: TryOnInput): Promise<TryOnResult> {
-      const apiKey = process.env.OPENROUTER_API_KEY;
+      const apiKey = cfg('OPENROUTER_API_KEY');
       if (!apiKey) {
         throw new Error('OPENROUTER_API_KEY is not set. Set it in your environment (e.g. .env.local).');
       }

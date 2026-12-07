@@ -5,6 +5,7 @@ import { log, logCall, latency } from './logger';
 import { AGENT_ACTIONS, SLOTS, agentActionDocs } from './agentActions';
 import { capPaidActions, paidActionBudget, validateActionShape } from './agentExecution';
 import { buildAppState, type UiState } from './appState';
+import { cfg } from './settings';
 
 export const VALID_SLOTS = SLOTS;
 
@@ -89,8 +90,8 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   const transcript = input.transcript.trim();
   const conversation = input.conversation || 'default';
   const t0 = Date.now();
-  const model = process.env.OPENROUTER_AGENT_MODEL || 'deepseek/deepseek-v4-flash-vision-exp';
-  const key = process.env.OPENROUTER_API_KEY;
+  const model = cfg('OPENROUTER_AGENT_MODEL') || 'deepseek/deepseek-v4-flash-vision-exp';
+  const key = cfg('OPENROUTER_API_KEY');
   if (!key) throw new Error('OPENROUTER_API_KEY is not set');
 
   // ---- Full live app state (the agent's eyes) ----
@@ -218,7 +219,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     'You keep durable NOTES about the user (listed in the state below). Whenever they tell you something lasting about themselves — a preference, a dislike ("no brown"), a measurement, or a style opinion — save it with saveNote. Keep notes short and factual; never save transient chatter.',
     'Distinguish OLD images from the NEW one: a fit is only "the new one" if its job just succeeded. Use the "Recent generation jobs" and "Being generated RIGHT NOW" sections — if a job is still running or failed, the newest fit shown may be an OLD one. Never call an old fit the new one, and never guess. Every fit lists the job that made it (fit #N from job #M).',
     'If something FAILED (see the FAILURES section), tell the user plainly, explain the reason from the error text, and offer to fix it — retry with retryFit (jobId) or retryVideo (videoId).',
-    'Closet items are decomposed: each may show a "whole look" summary plus "pieces" — the individual garments inside that photo, each with an id like g1 (for example the trousers inside a full-outfit shot). To wear one specific piece, use assignGarment(itemId, garmentId, slot); to use the whole photo, use assign. If an item\'s tags or breakdown look wrong, call retagItem(itemId) and tell the user you are re-checking it.',
+    'Closet items are decomposed: each may show a "whole look" summary plus "pieces" — the individual garments inside that photo, each with an id like g1 (for example the trousers inside a full-outfit shot). To wear one specific piece, use assignGarment(itemId, garmentId, slot); to use the whole photo, use assign. If an item\'s tags or breakdown look wrong, If no closet item matches a needed body part, request it: call importPinterest with a query for that single item (for example "men black western jeans" or "men black cowboy boots"), then assign the new item. Never fill a slot with an item of a different body part to avoid an import. ONE PHOTO = ONE SLOT: never fill two slots from the same itemId - the app releases the earlier slot. Build a fit from DIFFERENT items, each matching its body part: a pants photo on pants, a shoes photo on shoes, a shirt photo on shirt. Read each item category in the closet list and match it to the slot. Only when one photo is a complete outfit worn together should you use it alone, on the wholefit slot - never split it across three slots. call retagItem(itemId) and tell the user you are re-checking it.',
     'Available actions (emit ONLY these types; include required args):',
     agentActionDocs(),
     'setBackground accepts ONLY "white", "original", or an image URL. A scene description does not resolve automatically: to place the user in a scene, call generateBackground with the scene (it generates and applies it), or call searchBackground to get URLs and then setBackground with one of them. Never pass a scene description to setBackground.',
@@ -275,7 +276,11 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
           ],
           response_format: { type: 'json_object' },
           temperature: 0.4,
-          max_tokens: 1200,
+          // The configured model is a reasoning model. With a tight budget it
+          // spends every token on hidden reasoning and returns empty content
+          // (finish_reason "length"), which surfaced as an empty agent turn.
+          max_tokens: 2600,
+          reasoning: { enabled: false },
         }),
       },
       45_000

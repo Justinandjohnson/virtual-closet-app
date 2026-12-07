@@ -754,6 +754,111 @@ input::placeholder {
   border-radius: 8px;
 }
 
+/* Models & API key — editable in the app, no file editing required. */
+.ai-settings {
+  position: absolute;
+  top: 52px;
+  left: 12px;
+  width: 430px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 11;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.ai-settings-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-settings-head strong {
+  font-size: 0.86rem;
+  letter-spacing: 0.01em;
+}
+
+.ai-settings-head .ai-sub {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.ai-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.ai-group-title {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ai-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-row .ai-label {
+  font-size: 0.72rem;
+  color: var(--text);
+}
+
+.ai-row input {
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  width: 100%;
+}
+
+.ai-row .ai-hint {
+  font-size: 0.64rem;
+  color: var(--muted);
+}
+
+.ai-row .ai-src {
+  font-size: 0.6rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ai-row .ai-src.saved {
+  color: var(--ok);
+}
+
+.ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-msg {
+  font-size: 0.68rem;
+  color: var(--ok);
+}
+
+.ai-err {
+  font-size: 0.68rem;
+  color: var(--error);
+}
+
 .voice-bar {
   display: flex;
   align-items: center;

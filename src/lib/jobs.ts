@@ -84,20 +84,34 @@ export async function runTryOnJob(jobId: number): Promise<void> {
           // If this slot references a specific garment piece, send its CROP
           // (so the model only ever sees the chosen garment, not the whole photo).
           let imagePath = it?.image_path ?? '';
+          // A chosen garment piece must describe ITSELF, not its parent photo.
+          // Copying the parent's tags told the model "shirt" for the trousers and
+          // the boots that came out of the same picture (the shirt became the pants).
+          let category = it?.category ?? 'other';
+          let colors = it?.colors || undefined;
+          let material = it?.material || undefined;
+          let description = it?.description || undefined;
           const ref = garmentRefs[slotName];
           if (ref && it) {
-            const gs = parseJson<Array<{ id: string; cropPath?: string }>>(it.garments, []);
+            type Piece = { id: string; label?: string; category?: string; colors?: string; material?: string; description?: string; cropPath?: string };
+            const gs = parseJson<Piece[]>(it.garments, []);
             const g = gs.find((x) => x.id === ref && x.cropPath);
-            if (g?.cropPath) imagePath = g.cropPath;
+            if (g?.cropPath) {
+              imagePath = g.cropPath;
+              if (g.category) category = g.category;
+              if (g.colors) colors = g.colors;
+              if (g.material) material = g.material;
+              if (g.description) description = g.description;
+            }
           }
           return {
             slot: slotName,
-            category: it?.category ?? 'other',
+            category,
             imagePath,
-            colors: it?.colors || undefined,
-            material: it?.material || undefined,
+            colors,
+            material,
             notes: it?.notes || undefined,
-            description: it?.description || undefined,
+            description,
           };
         }),
         ...(background.kind === 'scene' ? [{ slot: 'background', category: 'background', imagePath: background.imagePath }] : []),
@@ -131,10 +145,10 @@ export async function runTryOnJob(jobId: number): Promise<void> {
     // the model renders exactly the requested backdrop. This MUST be appended
     // after the agent builds the prompt (the agent's mention is too weak and was
     // intermittently ignored — sometimes the original background survived).
-    if (background.kind === 'white' && !job.prompt) {
+    if (background.kind === 'white') {
       input.prompt +=
         '\nBACKGROUND: the entire background must be a seamless pure white studio background. Remove any original background.';
-    } else if (background.kind === 'scene' && !job.prompt) {
+    } else if (background.kind === 'scene') {
       input.prompt +=
         '\nBACKGROUND — MANDATORY: completely REPLACE the original background. The LAST reference image is the new background scene. ' +
         'Place the person standing in that exact scene, full body, at a natural scale, with matching perspective, lighting, and contact shadows. ' +

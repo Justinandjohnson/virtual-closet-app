@@ -75,6 +75,22 @@ function partKey(part: Record<string, unknown>): string {
   }
 }
 
+// The realtime item schema wants input_image.image_url to BE the data URL
+// string. Callers build parts with the chat-completions shape
+// ({ image_url: { url } }), which the API rejects with
+// "expected a base64-encoded data URL, but got an object instead".
+function normalizeParts(parts: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return parts.map((part) => {
+    if (part.type !== 'input_image') return part;
+    const raw = part.image_url as unknown;
+    if (raw && typeof raw === 'object') {
+      const url = (raw as { url?: unknown }).url;
+      if (typeof url === 'string') return { ...part, image_url: url };
+    }
+    return part;
+  });
+}
+
 function uniqueParts(parts: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   const seen = new Set<string>();
   const out: Array<Record<string, unknown>> = [];
@@ -420,7 +436,7 @@ export class RealtimeSession {
 
   replaceContextMessage(content: Array<Record<string, unknown>>): void {
     if (!this.dc || this.dc.readyState !== 'open') return;
-    const merged = this.withIdentity(content);
+    const merged = this.withIdentity(normalizeParts(content));
     if (this.responseActive) {
       // Queue instead of overwriting: two updates during one response used to
       // collapse into the last one and silently lose the other.

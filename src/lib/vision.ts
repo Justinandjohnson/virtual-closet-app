@@ -1,6 +1,7 @@
 import { getDb } from './db';
 import { readFile, mimeForName } from './storage';
 import { logCall } from './logger';
+import { cfg } from './settings';
 
 const ALLOWED = new Set(['shirt', 'pants', 'shoes', 'watch', 'hat', 'outerwear', 'accessory', 'other']);
 
@@ -33,12 +34,12 @@ export async function autoTagItem(itemId: number): Promise<void> {
     | undefined;
   if (!row) return;
 
-  const key = process.env.OPENROUTER_API_KEY;
+  const key = cfg('OPENROUTER_API_KEY');
   if (!key) {
     fail('OPENROUTER_API_KEY is not configured; automatic tagging did not run.');
     return;
   }
-  const model = process.env.OPENROUTER_VISION_MODEL || 'deepseek/deepseek-v4-flash-vision-exp';
+  const model = cfg('OPENROUTER_VISION_MODEL') || 'deepseek/deepseek-v4-flash-vision-exp';
 
   let buf: Buffer;
   try {

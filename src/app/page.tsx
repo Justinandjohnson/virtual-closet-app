@@ -746,6 +746,20 @@ export default function Page() {
             const slot = str(a.slot);
             const itemId = num(a.itemId);
             if (slot && itemId) {
+              // ONE PHOTO = ONE SLOT. A single closet photo must never fill several
+              // slots: that sends the same picture three times and the model can only
+              // guess which part belongs to which body part. Assigning an item here
+              // releases it from any other slot.
+              const freed: string[] = [];
+              for (const k of Object.keys(slotState)) {
+                if (k !== slot && slotState[k] === itemId) { delete slotState[k]; freed.push(k); }
+              }
+              if (freed.length) {
+                setSlots((cur) => { const n = { ...cur }; for (const k of freed) delete n[k]; return normalizeSlots(n); });
+                setGarmentRefs((cur) => { const n = { ...cur }; for (const k of freed) delete n[k]; return n; });
+                for (const k of freed) delete garmentRefState[k];
+                notes.push(`freed ${freed.join(', ')} (same photo)`);
+              }
               Object.assign(slotState, normalizeSlots({ ...slotState, [slot]: itemId }));
               setSlots((cur) => normalizeSlots({ ...cur, [slot]: itemId }));
               setGarmentRefs((cur) => {
@@ -763,6 +777,9 @@ export default function Page() {
             const itemId = num(a.itemId);
             const garmentId = str(a.garmentId);
             if (slot && itemId && garmentId) {
+              // The slot must get the body part it names. A full-outfit photo split
+              // three ways sent the shirt as the trousers and the belt went missing;
+              // only the photo whose tagged category matches the slot may fill it.
               Object.assign(slotState, normalizeSlots({ ...slotState, [slot]: itemId }));
               setSlots((cur) => normalizeSlots({ ...cur, [slot]: itemId }));
               setGarmentRefs((cur) => ({ ...cur, [slot]: garmentId }));
@@ -1732,6 +1749,7 @@ export default function Page() {
 
       {showSettings && (
         <>
+          <AiSettingsPanel />
           <ProfileForm profile={profile} onSaved={(p) => { setProfile(p); setShowSettings(false); }} />
           <div className="notes-panel">
             <div className="notes-title">Notes about you · agent memory</div>
@@ -2357,6 +2375,13 @@ export default function Page() {
                   <button
                     className="pick-item"
                     onClick={() => {
+                      // A photo showing several garments can only be used piece by
+                      // piece: taking the whole photo for one slot makes the model
+                      // guess, and it invents things (a belt that was never assigned).
+                      if (pieces.length > 1) {
+                        setStatus('That photo shows more than one garment — pick one of its single pieces, or use a photo of just that item.');
+                        return;
+                      }
                       setSlots((cur) => normalizeSlots({ ...cur, [pickerSlot]: it.id }));
                       setGarmentRefs((cur) => {
                         const n = { ...cur };
@@ -2577,6 +2602,142 @@ function ProfileForm({
       <input placeholder="build" value={build} onChange={(e) => setBuild(e.target.value)} />
       <input placeholder="fit" value={fit} onChange={(e) => setFit(e.target.value)} />
       <button className="pill" onClick={() => void save()}>save</button>
+    </div>
+  );
+}
+
+interface AiSetting {
+  key: string;
+  label: string;
+  group: string;
+  type: string;
+  hint?: string;
+  value: string;
+  source: 'saved' | 'env' | 'default';
+  isSet: boolean;
+}
+
+const AI_GROUPS: Array<{ id: string; title: string }> = [
+  { id: 'keys', title: 'API keys' },
+  { id: 'models', title: 'Models' },
+  { id: 'video', title: 'Video' },
+];
+
+// Every model call resolves its key and slug at request time, so saving here
+// changes the next request without editing a config file or restarting.
+function AiSettingsPanel() {
+  const [settings, setSettings] = useState<AiSetting[] | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetchJson<{ settings: AiSetting[] }>('/api/settings');
+      setSettings(r.settings);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async () => {
+    if (!Object.keys(draft).length) {
+      setMsg('Nothing changed.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMsg('');
+    try {
+      const r = await fetchJson<{ settings: AiSetting[] }>('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: draft }),
+      });
+      setSettings(r.settings);
+      setDraft({});
+      setMsg('Saved — the next AI call uses these values.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!settings) {
+    return (
+      <div className="ai-settings" onClick={(e) => e.stopPropagation()}>
+        <div className="ai-settings-head">
+          <strong>Models &amp; API key</strong>
+        </div>
+        {error ? <div className="ai-err">{error}</div> : <div className="ai-sub">loading…</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="ai-settings" onClick={(e) => e.stopPropagation()}>
+      <div className="ai-settings-head">
+        <strong>Models &amp; API key</strong>
+        <span className="ai-sub">saved in this app’s database</span>
+      </div>
+
+      {AI_GROUPS.map((g) => {
+        const rows = settings.filter((s) => s.group === g.id);
+        if (!rows.length) return null;
+        return (
+          <div className="ai-group" key={g.id}>
+            <div className="ai-group-title">{g.title}</div>
+            {rows.map((s) => {
+              const editing = draft[s.key] !== undefined;
+              const display = editing ? draft[s.key] : s.type === 'secret' ? '' : s.value;
+              return (
+                <label className="ai-row" key={s.key}>
+                  <span className="ai-label">{s.label}</span>
+                  <input
+                    type={s.type === 'secret' ? 'password' : 'text'}
+                    inputMode={s.type === 'number' ? 'numeric' : undefined}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={
+                      s.type === 'secret'
+                        ? s.isSet
+                          ? `saved ${s.value} — type to replace`
+                          : 'paste a key'
+                        : `built-in default${s.source === 'env' ? ' (from environment)' : ''}`
+                    }
+                    value={display}
+                    onChange={(e) => {
+                      setDraft((d) => ({ ...d, [s.key]: e.target.value }));
+                      setMsg('');
+                    }}
+                  />
+                  {s.hint && <span className="ai-hint">{s.hint}</span>}
+                  <span className={`ai-src${s.source === 'saved' ? ' saved' : ''}`}>
+                    {s.source === 'saved' ? 'saved in app' : s.source === 'env' ? 'from environment' : 'app default'}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        );
+      })}
+
+      <div className="ai-actions">
+        <button className="pill primary" disabled={busy} onClick={() => void save()}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button className="pill" disabled={busy} onClick={() => setDraft({})}>
+          Reset
+        </button>
+        {msg && <span className="ai-msg">{msg}</span>}
+      </div>
+      {error && <div className="ai-err">{error}</div>}
     </div>
   );
 }
