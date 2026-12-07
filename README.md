@@ -58,19 +58,58 @@ talk instead of typing.
 
 More in [docs/AGENT.md](docs/AGENT.md).
 
-## Run it
+## Quick start
 
-You need Node 22+, `ffmpeg` on your `PATH`, and an OpenRouter API key.
+You need Node 22 or newer, `ffmpeg`, and an OpenRouter API key.
+
+**1. Start it**
 
 ```bash
 ./run.sh          # Windows: run.bat
 ```
 
-Then add `OPENROUTER_API_KEY` to `.env.local` and run it once more. It serves at
-**http://127.0.0.1:3000**.
+The first run installs dependencies and writes `.env.local` with an empty key.
+It prints a warning and starts anyway — the app opens, but every AI action fails
+until you add the key.
 
-Everything else — configuration, storage, tests, sharing — is in the code and
-`.env.example`.
+**2. Put your key in**
+
+Open `.env.local` in the repo folder and paste your key into the line that is
+already there:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-...
+```
+
+Get one at <https://openrouter.ai/keys>. That's the only key you need — it
+covers tagging, try-on, the agent, backgrounds and video.
+
+Optional, voice only: `OPENAI_API_KEY` from
+<https://platform.openai.com/api-keys>.
+
+**3. Start it again**
+
+```bash
+./run.sh
+```
+
+Open **http://127.0.0.1:3000**.
+
+> Keys are read at boot. If you add one while it's running, restart — or paste it
+> into the app instead: the ⚙ button in the header has a settings panel that
+> saves keys and models to the database, no restart and no file editing.
+
+**4. Use it**
+
+Drop a full-body photo of yourself — that's "This is you". Then add clothes, or
+just tell the agent what you want:
+
+```
+I want to dress like a black cowboy.
+```
+
+Everything else — models, storage location, spend caps, tests, LAN sharing — is
+in `.env.example` and the code.
 
 ## Security
 
