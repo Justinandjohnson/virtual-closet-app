@@ -9,7 +9,9 @@ It is a self-hosted tool, not a service: **one user, one database, one machine.*
 
 ## Demo
 
-[![Watch the Virtual Closet demo](docs/demo/virtual-closet-demo.jpg)](docs/demo/virtual-closet-demo.mp4)
+![Virtual Closet demo](docs/demo/virtual-closet-demo.gif)
+
+**[▶ Watch the full-quality version with sound (38s MP4)](docs/demo/virtual-closet-demo.mp4)**
 
 *38s. The closet starts empty — you tell the agent "I want to dress like a black cowboy". It searches Pinterest, imports the pieces, picks one photo per body part, renders the try-on, drops you into a desert at golden hour, and animates it into an eight-second video.*
 
