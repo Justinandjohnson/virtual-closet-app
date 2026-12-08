@@ -186,6 +186,35 @@ CREATE TABLE IF NOT EXISTS app_setting (
   value TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Hosted mode: one row per person who signed up. The id doubles as the owner
+-- key on every data row, so a single column scopes all queries.
+CREATE TABLE IF NOT EXISTS account (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS login_code (
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_login_code_email ON login_code(email, created_at DESC);
+-- One wallet per account. mode 'granted' = the free credit key we minted;
+-- 'own' = the person pasted their own key and we stop paying.
+CREATE TABLE IF NOT EXISTS account_wallet (
+  account_id TEXT PRIMARY KEY REFERENCES account(id),
+  mode TEXT NOT NULL DEFAULT 'granted',
+  key_hash TEXT,
+  key_hint TEXT,
+  key_cipher TEXT,
+  limit_usd REAL NOT NULL DEFAULT 2,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 /**
@@ -299,6 +328,29 @@ export function getDbAsync(): Promise<Database.Database> {
   return s.ready;
 }
 
+/**
+ * Tables whose rows belong to one account. Every one of them gains an
+ * `owner_id` column; existing single-user data is adopted by the reserved
+ * owner 'local' so the desktop app keeps working untouched.
+ */
+export const OWNED_TABLES = [
+  'user_profile',
+  'reference_image',
+  'closet_item',
+  'outfit_recipe',
+  'try_on_job',
+  'generated_look',
+  'video_job',
+  'stylist_recommendation',
+  'agent_memory',
+  'user_note',
+  'background_asset',
+  'agent_operation',
+  'agent_metric',
+] as const;
+
+export const LOCAL_OWNER = 'local';
+
 // Column additions for databases created before newer schema made it into the file.
 function migrate(d: Database.Database): void {
   // Serialize migrations across processes: the PRAGMA table_info probes and the
@@ -365,6 +417,17 @@ function migrate(d: Database.Database): void {
       'CREATE INDEX IF NOT EXISTS idx_note_content ON user_note(content)',
     ]) {
       d.exec(sql);
+    }
+
+    // Tenancy. Every data table gains an owner key; rows written before
+    // accounts existed are adopted by 'local', which is the identity the
+    // desktop build resolves to. Adding the column is a no-op once it exists.
+    for (const table of OWNED_TABLES) {
+      const tableCols = d.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!tableCols.some((c) => c.name === 'owner_id')) {
+        d.exec(`ALTER TABLE ${table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT '${LOCAL_OWNER}'`);
+      }
+      d.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_owner ON ${table}(owner_id)`);
     }
 
     // If (and only if) no reference is active — e.g. the old boot-time reset
