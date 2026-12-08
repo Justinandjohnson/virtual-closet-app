@@ -5,8 +5,10 @@ import { parseJson } from '@/lib/types';
 import { isDecomposing, markDecomposeFailed, trackDecompose } from '@/app/api/_lib/work';
 import { spendGuard } from '@/app/api/_lib/access';
 import { errText, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withOwner(async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   // Decomposition is a paid vision call, so gate it before touching any state.
   const gate = spendGuard();
   if (gate) return NextResponse.json(gate.body, { status: gate.status });
@@ -18,7 +20,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     }
 
     const db = getDb();
-    const existing = db.prepare('SELECT id, decompose_status FROM closet_item WHERE id = ?').get(itemId) as
+    const owner = currentOwner();
+    const existing = db.prepare('SELECT id, decompose_status FROM closet_item WHERE id = ? AND owner_id = ?').get(itemId, owner) as
       | { id: number; decompose_status: string | null }
       | undefined;
     if (!existing) {
@@ -32,11 +35,11 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     // Queued/running with no live worker means the process that started it
     // died; clear the marker so this request can retry instead of being told
     // "already in progress" forever.
-    if (inFlight) markDecomposeFailed(itemId);
+    if (inFlight) markDecomposeFailed(itemId, owner);
 
-    db.prepare("UPDATE closet_item SET decompose_status='queued' WHERE id=?").run(itemId);
+    db.prepare("UPDATE closet_item SET decompose_status='queued' WHERE id=? AND owner_id=?").run(itemId, owner);
     // Run OUTSIDE the generation queue so a breakdown never delays a try-on.
-    trackDecompose(itemId);
+    trackDecompose(itemId, owner);
 
     return NextResponse.json({ queued: true, itemId }, { status: 202 });
   } catch (err) {
@@ -44,9 +47,9 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     logCall('vision', 'decompose', { ok: false, error: redactSecrets(errText(err)).slice(0, 200) });
     return NextResponse.json({ error: 'could not queue the breakdown', code: 'decompose_failed' }, { status: 500 });
   }
-}
+});
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = withOwner(async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const itemId = Number(id);
@@ -55,11 +58,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     const db = getDb();
+    const owner = currentOwner();
     const row = db
       .prepare(
-        'SELECT id, category, colors, material, description, outfit_summary, garments, decompose_status FROM closet_item WHERE id=?'
+        'SELECT id, category, colors, material, description, outfit_summary, garments, decompose_status FROM closet_item WHERE id=? AND owner_id=?'
       )
-      .get(itemId) as
+      .get(itemId, owner) as
       | {
           id: number;
           category: string;
@@ -83,4 +87,4 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   } catch {
     return NextResponse.json({ error: 'could not read the breakdown', code: 'decompose_read_failed' }, { status: 500 });
   }
-}
+});

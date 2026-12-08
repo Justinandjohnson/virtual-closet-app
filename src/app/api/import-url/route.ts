@@ -6,6 +6,8 @@ import { assertPublicUrl, BlockedUrlError, fetchPublic } from '@/app/api/_lib/ur
 import { blockedUrlResponse, errText, redactSecrets } from '@/app/api/_lib/guards';
 import { trackDecompose, trackTagging } from '@/app/api/_lib/work';
 import { logCall } from '@/lib/logger';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
@@ -67,7 +69,7 @@ async function fetchImage(rawUrl: string): Promise<Buffer> {
   }
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const body: Record<string, unknown> = await req.json();
     const url = typeof body.url === 'string' ? body.url.trim() : '';
@@ -109,11 +111,12 @@ export async function POST(req: NextRequest) {
     // Extension comes from the sniffed bytes, not the URL's last segment.
     const saved = saveUpload(buffer, `import${photo.ext}`);
     const db = getDb();
+    const owner = currentOwner();
 
     if (kind === 'reference') {
-      const existingProfile = db.prepare('SELECT id FROM user_profile ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+      const existingProfile = db.prepare('SELECT id FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as { id: number } | undefined;
       const activeRef = existingProfile
-        ? (db.prepare('SELECT id FROM reference_image WHERE profile_id = ? AND active = 1 LIMIT 1').get(existingProfile.id) as { id: number } | undefined)
+        ? (db.prepare('SELECT id FROM reference_image WHERE profile_id = ? AND active = 1 AND owner_id = ? LIMIT 1').get(existingProfile.id, owner) as { id: number } | undefined)
         : undefined;
       // Protect the original reference: only set it if none exists yet, unless
       // the user explicitly asked to replace it.
@@ -122,36 +125,36 @@ export async function POST(req: NextRequest) {
         if (existingProfile) {
           profileId = existingProfile.id;
         } else {
-          const info = db.prepare('INSERT INTO user_profile (display_name) VALUES (?)').run('');
+          const info = db.prepare('INSERT INTO user_profile (display_name, owner_id) VALUES (?, ?)').run('', owner);
           profileId = Number(info.lastInsertRowid);
         }
-        db.prepare('UPDATE reference_image SET active = 0 WHERE profile_id = ?').run(profileId);
+        db.prepare('UPDATE reference_image SET active = 0 WHERE profile_id = ? AND owner_id = ?').run(profileId, owner);
         const info = db
-          .prepare('INSERT INTO reference_image (profile_id, path, active) VALUES (?, ?, 1)')
-          .run(profileId, saved.path);
-        db.prepare("UPDATE user_profile SET consent_at = datetime('now') WHERE id = ?").run(profileId);
+          .prepare('INSERT INTO reference_image (profile_id, path, active, owner_id) VALUES (?, ?, 1, ?)')
+          .run(profileId, saved.path, owner);
+        db.prepare("UPDATE user_profile SET consent_at = datetime('now') WHERE id = ? AND owner_id = ?").run(profileId, owner);
         return NextResponse.json({ ok: true, kind: 'reference', imageUrl: fileUrl('uploads', saved.path), id: Number(info.lastInsertRowid) });
       }
       // fall through: a reference already exists, so store this as a closet item
     }
 
     const existing = db
-      .prepare('SELECT id FROM closet_item WHERE image_path = ? AND archived = 0 LIMIT 1')
-      .get(saved.path) as { id: number } | undefined;
+      .prepare('SELECT id FROM closet_item WHERE image_path = ? AND archived = 0 AND owner_id = ? LIMIT 1')
+      .get(saved.path, owner) as { id: number } | undefined;
     if (existing) {
       return NextResponse.json({ ok: true, kind, imageUrl: fileUrl('uploads', saved.path), id: existing.id, duplicate: true });
     }
 
     const info = db
-      .prepare('INSERT INTO closet_item (image_path, category, decompose_status) VALUES (?, ?, ?)')
-      .run(saved.path, 'other', 'queued');
+      .prepare('INSERT INTO closet_item (image_path, category, decompose_status, owner_id) VALUES (?, ?, ?, ?)')
+      .run(saved.path, 'other', 'queued', owner);
     const itemId = Number(info.lastInsertRowid);
-    trackTagging(itemId);
-    trackDecompose(itemId);
+    trackTagging(itemId, owner);
+    trackDecompose(itemId, owner);
     return NextResponse.json({ ok: true, kind, imageUrl: fileUrl('uploads', saved.path), id: itemId });
   } catch (err) {
     if (err instanceof BlockedUrlError) return blockedUrlResponse();
     logCall('image', 'import-url', { ok: false, error: redactSecrets(errText(err)).slice(0, 200) });
     return NextResponse.json({ error: 'import failed', code: 'import_failed' }, { status: 500 });
   }
-}
+});

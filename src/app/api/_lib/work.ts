@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { withOwner } from '@/lib/owner';
 import { autoTagItem } from '@/lib/vision';
 import { decomposeItem } from '@/lib/decompose';
 import { logCall } from '@/lib/logger';
@@ -42,9 +43,9 @@ export function markDecomposeBatchFinished(): void {
   workState().batchStartedAt = undefined;
 }
 
-export function markDecomposeFailed(itemId: number): void {
+export function markDecomposeFailed(itemId: number, owner: string): void {
   try {
-    getDb().prepare("UPDATE closet_item SET decompose_status = 'failed' WHERE id = ?").run(itemId);
+    getDb().prepare("UPDATE closet_item SET decompose_status = 'failed' WHERE id = ? AND owner_id = ?").run(itemId, owner);
   } catch {
     /* schema not migrated yet */
   }
@@ -58,59 +59,74 @@ export function sweepStaleDecompose(): number {
   const inFlight = [...workState().inFlight];
   try {
     const db = getDb();
-    const info = inFlight.length
-      ? db
-          .prepare(
-            `UPDATE closet_item SET decompose_status = 'failed'
-             WHERE decompose_status IN ('queued','running')
-               AND id NOT IN (${inFlight.map(() => '?').join(',')})`
-          )
-          .run(...inFlight)
-      : db
-          .prepare(
-            "UPDATE closet_item SET decompose_status = 'failed' WHERE decompose_status IN ('queued','running')"
-          )
-          .run();
-    if (info.changes > 0) {
+    // One pass per account: the sweep is global (it runs at boot) but every
+    // statement it issues still has to name the owner it is repairing.
+    const owners = db.prepare('SELECT DISTINCT owner_id FROM closet_item').all() as Array<{ owner_id: string }>;
+    let changed = 0;
+    for (const { owner_id: owner } of owners) {
+      changed += sweepOwner(inFlight, owner);
+    }
+    if (changed > 0) {
       logCall('vision', 'decompose-sweep', {
         ok: false,
-        error: `marked ${info.changes} stale item(s) failed`,
+        error: `marked ${changed} stale item(s) failed`,
       });
     }
-    return info.changes;
+    return changed;
   } catch {
     return 0;
   }
 }
 
-export function trackTagging(itemId: number): void {
-  void autoTagItem(itemId).catch((err) => {
+function sweepOwner(inFlight: number[], owner: string): number {
+  const db = getDb();
+  {
+    const info = inFlight.length
+      ? db
+          .prepare(
+            `UPDATE closet_item SET decompose_status = 'failed'
+             WHERE decompose_status IN ('queued','running')
+               AND owner_id = ?
+               AND id NOT IN (${inFlight.map(() => '?').join(',')})`
+          )
+          .run(owner, ...inFlight)
+      : db
+          .prepare(
+            "UPDATE closet_item SET decompose_status = 'failed' WHERE decompose_status IN ('queued','running') AND owner_id = ?"
+          )
+          .run(owner);
+    return info.changes;
+  }
+}
+
+export function trackTagging(itemId: number, owner: string): void {
+  void withOwner(owner, () => autoTagItem(itemId)).catch((err) => {
     const msg = redactSecrets(errText(err)).slice(0, 300);
     logCall('vision', 'tag', { ok: false, error: msg });
     try {
       getDb()
-        .prepare("UPDATE closet_item SET tag_status = 'failed', tag_error = ? WHERE id = ?")
-        .run(msg, itemId);
+        .prepare("UPDATE closet_item SET tag_status = 'failed', tag_error = ? WHERE id = ? AND owner_id = ?")
+        .run(msg, itemId, owner);
     } catch {
       /* row is gone */
     }
   });
 }
 
-export async function runDecompose(itemId: number): Promise<void> {
+export async function runDecompose(itemId: number, owner: string): Promise<void> {
   const state = workState();
   state.inFlight.add(itemId);
   try {
-    await decomposeItem(itemId);
+    await withOwner(owner, () => decomposeItem(itemId));
   } catch (err) {
     const msg = redactSecrets(errText(err)).slice(0, 300);
     logCall('vision', 'decompose', { ok: false, error: msg });
-    markDecomposeFailed(itemId);
+    markDecomposeFailed(itemId, owner);
   } finally {
     state.inFlight.delete(itemId);
   }
 }
 
-export function trackDecompose(itemId: number): void {
-  void runDecompose(itemId);
+export function trackDecompose(itemId: number, owner: string): void {
+  void runDecompose(itemId, owner);
 }

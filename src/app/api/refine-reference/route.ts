@@ -7,6 +7,8 @@ import { MAX_REMOTE_BYTES, readCapped, sniffPhoto, type Photo } from '@/app/api/
 import { assertPublicUrl, BlockedUrlError, fetchPublic } from '@/app/api/_lib/urls';
 import { spendGuard } from '@/app/api/_lib/access';
 import { blockedUrlResponse, errText, providerFailure, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 // Two provider calls (image generation + save) can legitimately run for
 // minutes; declare the ceiling so a hosting runtime does not cut the response
@@ -51,7 +53,7 @@ async function download(rawUrl: string): Promise<Photo | null> {
 // photo is always the person source. It only produces a preview image so the
 // user can see what a background would look like; the real background is applied
 // per-fit via outfit_recipe.background at generation time.
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   const t0 = Date.now();
   // Cost gate first: one paid image generation plus a possible download. Outside
   // the try so a guard failure is never reported as "preview failed".
@@ -62,13 +64,14 @@ export async function POST(req: NextRequest) {
     const backgroundUrl = typeof body.backgroundUrl === 'string' && body.backgroundUrl.trim() ? body.backgroundUrl.trim() : '';
 
     const db = getDb();
-    const profile = db.prepare('SELECT id FROM user_profile ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+    const owner = currentOwner();
+    const profile = db.prepare('SELECT id FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as { id: number } | undefined;
     if (!profile) {
       return NextResponse.json({ error: 'no profile yet' }, { status: 400 });
     }
     const ref = db
-      .prepare('SELECT id, path FROM reference_image WHERE profile_id = ? AND active = 1 ORDER BY id DESC LIMIT 1')
-      .get(profile.id) as { id: number; path: string } | undefined;
+      .prepare('SELECT id, path FROM reference_image WHERE profile_id = ? AND active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1')
+      .get(profile.id, owner) as { id: number; path: string } | undefined;
     if (!ref) {
       return NextResponse.json({ error: 'no reference photo yet' }, { status: 400 });
     }
@@ -133,4 +136,4 @@ export async function POST(req: NextRequest) {
     logCall('image', 'refine-preview', { ms: Date.now() - t0, ok: false, error: redactSecrets(errText(err)).slice(0, 300) });
     return NextResponse.json({ error: 'preview failed', code: 'preview_failed' }, { status: 500 });
   }
-}
+});

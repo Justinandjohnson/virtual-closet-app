@@ -4,6 +4,7 @@ import { log, logCall } from '@/lib/logger';
 import { REALTIME_TOOLS } from '@/lib/realtimeTools';
 import { buildAppState, type UiState } from '@/lib/appState';
 import { cfg } from '@/lib/settings';
+import { withOwner } from '@/lib/route';
 
 // Unified-interface Realtime session broker: the browser sends its WebRTC SDP
 // offer; this server exchanges it for an OpenAI Realtime answer using the
@@ -119,7 +120,7 @@ function readAppState(value: unknown): UiState {
   return ui;
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   const t0 = Date.now();
   const key = cfg('OPENAI_API_KEY');
   if (!key) {
@@ -243,4 +244,4 @@ export async function POST(req: NextRequest) {
     logCall('realtime', 'session', { model, ms: Date.now() - t0, ok: false, error: msg });
     return NextResponse.json({ error: msg }, { status: 502 });
   }
-}
+});

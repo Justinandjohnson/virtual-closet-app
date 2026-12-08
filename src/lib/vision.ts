@@ -1,4 +1,5 @@
 import { getDb } from './db';
+import { currentOwner } from './owner';
 import { readFile, mimeForName } from './storage';
 import { logCall } from './logger';
 import { cfg } from './settings';
@@ -27,9 +28,9 @@ function extractJson(text: string): { category?: string; colors?: string; materi
 export async function autoTagItem(itemId: number): Promise<void> {
   const db = getDb();
   const fail = (message: string) => {
-    db.prepare("UPDATE closet_item SET tag_status = 'failed', tag_error = ?, confidence = NULL WHERE id = ?").run(message.slice(0, 500), itemId);
+    db.prepare("UPDATE closet_item SET tag_status = 'failed', tag_error = ?, confidence = NULL WHERE id = ? AND owner_id = ?").run(message.slice(0, 500), itemId, currentOwner());
   };
-  const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ?').get(itemId) as
+  const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ? AND owner_id = ?').get(itemId, currentOwner()) as
     | { image_path: string }
     | undefined;
   if (!row) return;
@@ -51,7 +52,7 @@ export async function autoTagItem(itemId: number): Promise<void> {
   const dataUrl = `data:${mimeForName(row.image_path)};base64,${buf.toString('base64')}`;
 
   try {
-    db.prepare("UPDATE closet_item SET tag_status = 'running', tag_error = NULL WHERE id = ?").run(itemId);
+    db.prepare("UPDATE closet_item SET tag_status = 'running', tag_error = NULL WHERE id = ? AND owner_id = ?").run(itemId, currentOwner());
     const t0 = Date.now();
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -92,12 +93,13 @@ export async function autoTagItem(itemId: number): Promise<void> {
     const parsed = extractJson(content);
     if (!parsed) throw new Error('Tagging provider returned an unreadable result.');
     if (!parsed.category || !ALLOWED.has(parsed.category)) throw new Error('Tagging provider returned an invalid category.');
-    db.prepare("UPDATE closet_item SET category = ?, colors = ?, material = ?, description = ?, confidence = 1, tag_status = 'succeeded', tag_error = NULL WHERE id = ?").run(
+    db.prepare("UPDATE closet_item SET category = ?, colors = ?, material = ?, description = ?, confidence = 1, tag_status = 'succeeded', tag_error = NULL WHERE id = ? AND owner_id = ?").run(
       parsed.category,
       String(parsed.colors || '').slice(0, 200),
       String(parsed.material || '').slice(0, 200),
       String(parsed.description || '').slice(0, 500),
-      itemId
+      itemId,
+      currentOwner()
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

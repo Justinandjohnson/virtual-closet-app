@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildAppState, type UiState } from '@/lib/appState';
+import { withOwner } from '@/lib/route';
 
 // Returns the COMPLETE live app state as text (plus structured data) so the
 // voice agent can re-read everything after it changes something. The client
@@ -20,7 +21,7 @@ function readUi(body: Record<string, unknown>): UiState {
   };
 }
 
-export async function GET(req: NextRequest) {
+export const GET = withOwner(async function GET(req: NextRequest) {
   try {
     const compact = req.nextUrl.searchParams.get('compact') === '1';
     const { state, text } = buildAppState({}, { compact });
@@ -29,9 +30,9 @@ export async function GET(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const { state, text } = buildAppState(readUi(body));
@@ -40,4 +41,4 @@ export async function POST(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

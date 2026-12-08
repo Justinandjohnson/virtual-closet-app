@@ -4,6 +4,7 @@
 // row after a tag/decompose change. Every public function swallows errors so a
 // broken index can never crash a caller — search simply degrades to [] or LIKE.
 import { getDb } from './db';
+import { currentOwner } from './owner';
 import { logCall } from './logger';
 
 export interface ClosetHit {
@@ -30,8 +31,10 @@ const ITEM_COLUMNS =
   "COALESCE(description,'') AS description, COALESCE(outfit_summary,'') AS outfit_summary, " +
   "COALESCE(garments,'[]') AS garments";
 
-const SELECT_ITEM_BY_ID = `SELECT ${ITEM_COLUMNS} FROM closet_item WHERE id = ? AND archived = 0`;
-const SELECT_ACTIVE_ITEMS = `SELECT ${ITEM_COLUMNS} FROM closet_item WHERE archived = 0 ORDER BY id`;
+// Machine-wide on purpose: both reads feed the shared closet_fts rebuild, which
+// indexes every account's rows into one table. scope-audit: global
+const SELECT_ITEM_BY_ID = `SELECT ${ITEM_COLUMNS} FROM closet_item WHERE id = ? AND archived = 0`; // scope-audit: global
+const SELECT_ACTIVE_ITEMS = `SELECT ${ITEM_COLUMNS} FROM closet_item WHERE archived = 0 ORDER BY id`; // scope-audit: global
 
 const CREATE_FTS =
   'CREATE VIRTUAL TABLE IF NOT EXISTS closet_fts USING fts5(item_id UNINDEXED, name, category, color, summary, tags, tokenize="unicode61")';
@@ -89,6 +92,7 @@ export function ensureClosetFts(): void {
     const db = getDb();
     db.exec(CREATE_FTS);
     const indexed = (db.prepare('SELECT COUNT(*) AS n FROM closet_fts').get() as { n: number }).n;
+    // Must stay machine-wide to match the global index count. scope-audit: global
     const active = (db.prepare('SELECT COUNT(*) AS n FROM closet_item WHERE archived = 0').get() as { n: number }).n;
     if (indexed === active) return;
 
@@ -138,22 +142,30 @@ export function searchCloset(query: string, limit = 20): ClosetHit[] {
   try {
     ensureClosetFts();
     const db = getDb();
+    const owner = currentOwner();
     const match = buildMatchQuery(q);
     try {
+      // The index is shared across accounts, so every hit is re-checked against
+      // the caller's own closet_item rows before it is returned.
       const rows = db
-        .prepare('SELECT item_id, name, category, color, summary FROM closet_fts WHERE closet_fts MATCH ? ORDER BY bm25(closet_fts) LIMIT ?')
-        .all(match, n) as Array<{ item_id: number; name: string; category: string; color: string; summary: string }>;
+        .prepare(
+          'SELECT closet_fts.item_id, closet_fts.name, closet_fts.category, closet_fts.color, closet_fts.summary ' +
+            'FROM closet_fts JOIN closet_item c ON c.id = closet_fts.item_id AND c.owner_id = ? AND c.archived = 0 ' +
+            'WHERE closet_fts MATCH ? ORDER BY bm25(closet_fts) LIMIT ?',
+        )
+        .all(owner, match, n) as Array<{ item_id: number; name: string; category: string; color: string; summary: string }>;
       return rows.map(toHit);
     } catch (matchErr) {
       // MATCH syntax/index failure: degrade to a substring scan over the same columns.
       const like = `%${q}%`;
       const rows = db
         .prepare(
-          'SELECT item_id, name, category, color, summary FROM closet_fts ' +
-            'WHERE name LIKE ? OR category LIKE ? OR color LIKE ? OR summary LIKE ? OR tags LIKE ? ' +
-            'ORDER BY item_id DESC LIMIT ?',
+          'SELECT closet_fts.item_id, closet_fts.name, closet_fts.category, closet_fts.color, closet_fts.summary ' +
+            'FROM closet_fts JOIN closet_item c ON c.id = closet_fts.item_id AND c.owner_id = ? AND c.archived = 0 ' +
+            'WHERE closet_fts.name LIKE ? OR closet_fts.category LIKE ? OR closet_fts.color LIKE ? OR closet_fts.summary LIKE ? OR closet_fts.tags LIKE ? ' +
+            'ORDER BY closet_fts.item_id DESC LIMIT ?',
         )
-        .all(like, like, like, like, like, n) as Array<{ item_id: number; name: string; category: string; color: string; summary: string }>;
+        .all(owner, like, like, like, like, like, n) as Array<{ item_id: number; name: string; category: string; color: string; summary: string }>;
       logCall('vision', 'search', { ok: false, error: `match fallback: ${String(matchErr)}`, detail: { query: q, hits: rows.length } });
       return rows.map(toHit);
     }
@@ -168,12 +180,13 @@ export function listCategory(category: string, limit = 50): ClosetHit[] {
   const n = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 50;
   try {
     const db = getDb();
+    const owner = currentOwner();
     const rows = db
       .prepare(
         "SELECT id, COALESCE(description,'') AS description, COALESCE(outfit_summary,'') AS outfit_summary, COALESCE(colors,'') AS colors " +
-          'FROM closet_item WHERE archived = 0 AND category = ? ORDER BY id DESC LIMIT ?',
+          'FROM closet_item WHERE archived = 0 AND category = ? AND owner_id = ? ORDER BY id DESC LIMIT ?',
       )
-      .all(category, n) as Array<{ id: number; description: string; outfit_summary: string; colors: string }>;
+      .all(category, owner, n) as Array<{ id: number; description: string; outfit_summary: string; colors: string }>;
     return rows.map((r) => ({
       id: Number(r.id),
       name: (r.description || '').slice(0, 80),

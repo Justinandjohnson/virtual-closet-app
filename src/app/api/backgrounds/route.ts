@@ -14,6 +14,8 @@ import { assertPublicUrl, BlockedUrlError, fetchPublic } from '@/app/api/_lib/ur
 import { blockedUrlResponse, errText, redactSecrets } from '@/app/api/_lib/guards';
 import { logCall } from '@/lib/logger';
 import type { BackgroundAssetRow } from '@/lib/types';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
@@ -24,33 +26,35 @@ function toBg(row: BackgroundAssetRow) {
   return { id: row.id, imageUrl: fileUrl('uploads', row.image_path), source: row.source, label: row.label, createdAt: row.created_at };
 }
 
-async function saveFromBuffer(db: ReturnType<typeof getDb>, buf: Buffer, filename: string, source: string, label: string) {
+async function saveFromBuffer(db: ReturnType<typeof getDb>, owner: string, buf: Buffer, filename: string, source: string, label: string) {
   const name = uploadNameFor(buf, filename);
-  const existing = db.prepare('SELECT * FROM background_asset WHERE image_path = ? AND archived = 0 ORDER BY id LIMIT 1').get(name) as BackgroundAssetRow | undefined;
+  const existing = db.prepare('SELECT * FROM background_asset WHERE image_path = ? AND archived = 0 AND owner_id = ? ORDER BY id LIMIT 1').get(name, owner) as BackgroundAssetRow | undefined;
   if (existing) return existing;
   const saved = saveUpload(buf, filename);
-  const info = db.prepare('INSERT INTO background_asset (image_path, source, label) VALUES (?, ?, ?)').run(saved.path, source, label);
-  return db.prepare('SELECT * FROM background_asset WHERE id = ?').get(info.lastInsertRowid) as BackgroundAssetRow;
+  const info = db.prepare('INSERT INTO background_asset (image_path, source, label, owner_id) VALUES (?, ?, ?, ?)').run(saved.path, source, label, owner);
+  return db.prepare('SELECT * FROM background_asset WHERE id = ? AND owner_id = ?').get(info.lastInsertRowid, owner) as BackgroundAssetRow;
 }
 
-export async function GET(_req: NextRequest) {
+export const GET = withOwner(async function GET(_req: NextRequest) {
   try {
     const db = getDb();
-    const rows = db.prepare('SELECT * FROM background_asset WHERE archived = 0 ORDER BY id DESC').all() as BackgroundAssetRow[];
+    const owner = currentOwner();
+    const rows = db.prepare('SELECT * FROM background_asset WHERE archived = 0 AND owner_id = ? ORDER BY id DESC').all(owner) as BackgroundAssetRow[];
     return NextResponse.json(rows.map(toBg));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
 // Create a background asset from: a multipart file upload, a remote URL, or a
 // locally-saved upload path (e.g. a generated scene). Body:
 //   multipart: { file, label?, source? }
 //   json:      { url? | imagePath?, label?, source? }
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const ct = req.headers.get('content-type') || '';
 
     if (ct.includes('multipart/form-data')) {
@@ -62,7 +66,7 @@ export async function POST(req: NextRequest) {
       if (photo.photo.buffer.length < 2000) return NextResponse.json({ error: 'file too small' }, { status: 400 });
       const lbl = typeof form.get('label') === 'string' ? String(form.get('label')) : '';
       const src = form.get('source') === 'pinterest' || form.get('source') === 'generated' ? String(form.get('source')) : 'upload';
-      const row = await saveFromBuffer(db, photo.photo.buffer, `background${photo.photo.ext}`, src, lbl);
+      const row = await saveFromBuffer(db, owner, photo.photo.buffer, `background${photo.photo.ext}`, src, lbl);
       return NextResponse.json(toBg(row));
     }
 
@@ -88,11 +92,11 @@ export async function POST(req: NextRequest) {
       if (!exists) {
         return NextResponse.json({ error: 'that image does not exist' }, { status: 400 });
       }
-      const existing = db.prepare('SELECT * FROM background_asset WHERE image_path = ? AND archived = 0 LIMIT 1').get(name) as BackgroundAssetRow | undefined;
+      const existing = db.prepare('SELECT * FROM background_asset WHERE image_path = ? AND archived = 0 AND owner_id = ? LIMIT 1').get(name, owner) as BackgroundAssetRow | undefined;
       const row = existing
         ? existing
-        : (db.prepare('INSERT INTO background_asset (image_path, source, label) VALUES (?, ?, ?)').run(name, src, lbl),
-          db.prepare('SELECT * FROM background_asset WHERE image_path = ? LIMIT 1').get(name) as BackgroundAssetRow);
+        : (db.prepare('INSERT INTO background_asset (image_path, source, label, owner_id) VALUES (?, ?, ?, ?)').run(name, src, lbl, owner),
+          db.prepare('SELECT * FROM background_asset WHERE image_path = ? AND owner_id = ? LIMIT 1').get(name, owner) as BackgroundAssetRow);
       return NextResponse.json(toBg(row));
     }
 
@@ -130,7 +134,7 @@ export async function POST(req: NextRequest) {
         if (buf.length < 2000 || !photo) {
           return NextResponse.json({ error: 'not a valid image' }, { status: 400 });
         }
-        const row = await saveFromBuffer(db, buf, `background${photo.ext}`, src === 'upload' ? 'pinterest' : src, lbl || 'Pinterest background');
+        const row = await saveFromBuffer(db, owner, buf, `background${photo.ext}`, src === 'upload' ? 'pinterest' : src, lbl || 'Pinterest background');
         return NextResponse.json(toBg(row));
       } finally {
         clearTimeout(t);
@@ -143,4 +147,4 @@ export async function POST(req: NextRequest) {
     logCall('image', 'background-save', { ok: false, error: redactSecrets(errText(err)).slice(0, 200) });
     return NextResponse.json({ error: 'could not save the background', code: 'background_failed' }, { status: 500 });
   }
-}
+});

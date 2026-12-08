@@ -32,6 +32,25 @@ function isApiPath(pathname: string): boolean {
   return pathname === '/api' || pathname.startsWith('/api/');
 }
 
+// Hosted mode signs people in per account (the `vc_sess` cookie, verified by
+// the route wrapper). The legacy shared-code gate must stay off there, or
+// /login and the auth endpoints would themselves be locked out.
+function isHosted(): boolean {
+  const v = process.env.PUBLIC_URL;
+  return v === '1' || v === 'true';
+}
+
+function sessionPresent(req: NextRequest): boolean {
+  const cookie = req.headers.get('cookie') ?? '';
+  return /(?:^|;\s*)vc_sess=/.test(cookie);
+}
+
+// Reachable without a session: the login page and the endpoints that create
+// one. Everything else needs a session cookie before it renders.
+function isPublicPath(pathname: string): boolean {
+  return pathname === '/login' || pathname.startsWith('/api/auth/');
+}
+
 function isHttps(req: NextRequest): boolean {
   // Only used to decide the cookie's Secure flag. A proxy that terminates TLS
   // reports it here; a direct TLS request is visible on the URL itself.
@@ -57,6 +76,20 @@ function deny(req: NextRequest, status: 401 | 403, message: string): NextRespons
 export async function middleware(req: NextRequest): Promise<NextResponse> {
   const { pathname, searchParams } = req.nextUrl;
   if (isInternalPath(pathname)) return NextResponse.next();
+
+  if (isHosted()) {
+    if (isPublicPath(pathname) || sessionPresent(req)) return NextResponse.next();
+    if (isApiPath(pathname)) {
+      return NextResponse.json(
+        { error: 'Sign in to continue.', code: 'unauthenticated' },
+        { status: 401, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+    const target = req.nextUrl.clone();
+    target.pathname = '/login';
+    target.search = '';
+    return NextResponse.redirect(target, 303);
+  }
 
   const verdict = await evaluateAccess({
     host: req.headers.get('host'),

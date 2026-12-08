@@ -6,29 +6,33 @@ import type { OutfitRecipeRow } from '@/lib/types';
 import { recordOperation } from '@/lib/agentOperations';
 import { assertPublicUrl, BlockedUrlError } from '@/app/api/_lib/urls';
 import { blockedUrlResponse } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 function parseSlots(row: OutfitRecipeRow) {
   return { ...row, slots: parseJson<Record<string, number>>(row.slots, {}) };
 }
 
-export async function GET() {
+export const GET = withOwner(async function GET() {
   try {
     const db = getDb();
-    const rows = db.prepare('SELECT * FROM outfit_recipe ORDER BY created_at DESC, id DESC').all() as OutfitRecipeRow[];
+    const owner = currentOwner();
+    const rows = db.prepare('SELECT * FROM outfit_recipe WHERE owner_id = ? ORDER BY created_at DESC, id DESC').all(owner) as OutfitRecipeRow[];
     return NextResponse.json(rows.map(parseSlots));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const body: Record<string, unknown> = await req.json();
     const operationId = typeof body.operationId === 'string' ? body.operationId.trim().slice(0, 160) : '';
     if (operationId) {
-      const prior = db.prepare('SELECT * FROM outfit_recipe WHERE operation_id = ?').get(operationId) as OutfitRecipeRow | undefined;
+      const prior = db.prepare('SELECT * FROM outfit_recipe WHERE operation_id = ? AND owner_id = ?').get(operationId, owner) as OutfitRecipeRow | undefined;
       if (prior) return NextResponse.json({ ...parseSlots(prior), deduplicated: true });
     }
 
@@ -71,7 +75,7 @@ export async function POST(req: NextRequest) {
       if (typeof k === 'string' && typeof v === 'string' && v) garmentRefs[k] = v.slice(0, 20);
     }
     const info = db
-      .prepare('INSERT OR IGNORE INTO outfit_recipe (name, aesthetic, slots, notes, background, garment_refs, operation_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .prepare('INSERT OR IGNORE INTO outfit_recipe (name, aesthetic, slots, notes, background, garment_refs, operation_id, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(
         body.name,
         typeof body.aesthetic === 'string' ? body.aesthetic : '',
@@ -79,19 +83,20 @@ export async function POST(req: NextRequest) {
         typeof body.notes === 'string' ? body.notes : '',
         background,
         JSON.stringify(garmentRefs),
-        operationId || null
+        operationId || null,
+        owner
       );
 
     if (operationId && info.changes === 0) {
-      const prior = db.prepare('SELECT * FROM outfit_recipe WHERE operation_id = ?').get(operationId) as OutfitRecipeRow;
+      const prior = db.prepare('SELECT * FROM outfit_recipe WHERE operation_id = ? AND owner_id = ?').get(operationId, owner) as OutfitRecipeRow;
       return NextResponse.json({ ...parseSlots(prior), deduplicated: true });
     }
 
-    const row = db.prepare('SELECT * FROM outfit_recipe WHERE id = ?').get(info.lastInsertRowid) as OutfitRecipeRow;
+    const row = db.prepare('SELECT * FROM outfit_recipe WHERE id = ? AND owner_id = ?').get(info.lastInsertRowid, owner) as OutfitRecipeRow;
     recordOperation(operationId, 'saveOutfit', 'completed', { recipeId: row.id });
     return NextResponse.json(parseSlots(row));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

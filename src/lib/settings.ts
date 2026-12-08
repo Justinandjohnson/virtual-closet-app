@@ -1,4 +1,6 @@
-import { getDb } from './db';
+import { getDb, LOCAL_OWNER } from './db';
+import { currentOwner } from './owner';
+import { storedKey } from './wallet';
 
 // Runtime-editable AI configuration.
 //
@@ -121,6 +123,19 @@ function readSaved(key: string): string | null {
 
 /** Saved value → environment → fallback. Never throws for a missing setting. */
 export function cfg(key: string, fallback = ''): string {
+  // In hosted mode the OpenRouter key belongs to the account, not the machine:
+  // each account's free credit is a real, limited key issued to them. A signed-in
+  // owner therefore overrides the machine-wide key entirely. Desktop (owner
+  // 'local') falls through to the saved/env value exactly as before.
+  if (key === 'OPENROUTER_API_KEY') {
+    const owner = currentOwner();
+    if (owner !== LOCAL_OWNER) {
+      // No fallback to the machine key: in hosted mode that key is the
+      // operator's money, and an account without a wallet must fail loudly
+      // rather than quietly spend it.
+      return storedKey(owner) ?? fallback;
+    }
+  }
   const saved = readSaved(key);
   if (saved !== null && saved !== '') return saved;
   const env = process.env[key];

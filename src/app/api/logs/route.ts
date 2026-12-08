@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readLogs } from '@/lib/logger';
+import { withOwner } from '@/lib/route';
 
-export async function GET(req: NextRequest) {
+export const GET = withOwner(async function GET(req: NextRequest) {
   try {
     const rawLimit = Number(req.nextUrl.searchParams.get('limit'));
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 100;
@@ -12,4 +13,4 @@ export async function GET(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

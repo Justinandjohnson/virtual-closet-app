@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { searchPinterest } from '@/lib/pinterest';
 import { logCall } from '@/lib/logger';
 import { errText, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
 
 // Playwright fails with this family of messages when it has no browser build to
 // launch (a fresh clone, or a machine with no system Chrome/Edge). That is a
@@ -23,7 +24,7 @@ function browserMissingResponse(): NextResponse {
 
 // Search Pinterest for scene/background images and return the URLs so the user
 // can pick one to use as the new reference background. Nothing is imported.
-export async function GET(req: NextRequest) {
+export const GET = withOwner(async function GET(req: NextRequest) {
   const t0 = Date.now();
   try {
     const query = (req.nextUrl.searchParams.get('q') || '').trim();
@@ -42,4 +43,4 @@ export async function GET(req: NextRequest) {
       { status: 502 }
     );
   }
-}
+});

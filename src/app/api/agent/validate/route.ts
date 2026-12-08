@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { validateActionShape } from '@/lib/agentExecution';
 import { isBackgroundSelection } from '@/lib/agentActions';
+import { withOwner } from '@/lib/route';
 
 const ID_TABLES: Record<string, { table: string; active?: string }> = {
   itemId: { table: 'closet_item', active: 'archived = 0' },
@@ -12,7 +13,7 @@ const ID_TABLES: Record<string, { table: string; active?: string }> = {
   jobId: { table: 'try_on_job' },
 };
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const raw = await req.json();
     const shaped = validateActionShape(raw, true);
@@ -46,4 +47,4 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return NextResponse.json({ ok: false, errorCode: 'validation_failed', summary: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
-}
+});

@@ -212,6 +212,8 @@ CREATE TABLE IF NOT EXISTS account_wallet (
   key_hint TEXT,
   key_cipher TEXT,
   limit_usd REAL NOT NULL DEFAULT 2,
+  remaining_usd REAL,
+  checked_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -430,15 +432,35 @@ function migrate(d: Database.Database): void {
       d.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_owner ON ${table}(owner_id)`);
     }
 
+    // A cached copy of the wallet's live balance, so a paid call can be refused
+    // without a network round-trip on every request. OpenRouter still enforces
+    // the hard limit itself; this is only what lets us say so politely.
+    const walletCols = d.prepare('PRAGMA table_info(account_wallet)').all() as Array<{ name: string }>;
+    if (!walletCols.some((c) => c.name === 'remaining_usd')) {
+      d.exec('ALTER TABLE account_wallet ADD COLUMN remaining_usd REAL');
+    }
+    if (!walletCols.some((c) => c.name === 'checked_at')) {
+      d.exec('ALTER TABLE account_wallet ADD COLUMN checked_at TEXT');
+    }
+
     // If (and only if) no reference is active — e.g. the old boot-time reset
     // left a profile with none — promote the oldest photo so image generation
     // has a person. NEVER override a choice the user made: the previous code
     // reset active to the oldest row on every boot, which silently swapped the
     // user's person photo back to the first upload after each restart.
-    const active = d.prepare('SELECT id FROM reference_image WHERE active = 1 LIMIT 1').get();
+    // Desktop-only repair, so it is scoped to LOCAL_OWNER: at boot there is no
+    // request context, and a hosted account's person photo must never be
+    // reassigned by another account's startup.
+    const active = d
+      .prepare('SELECT id FROM reference_image WHERE active = 1 AND owner_id = ? LIMIT 1')
+      .get(LOCAL_OWNER);
     if (!active) {
-      const firstRef = d.prepare('SELECT id FROM reference_image ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
-      if (firstRef) d.prepare('UPDATE reference_image SET active = 1 WHERE id = ?').run(firstRef.id);
+      const firstRef = d
+        .prepare('SELECT id FROM reference_image WHERE owner_id = ? ORDER BY id ASC LIMIT 1')
+        .get(LOCAL_OWNER) as { id: number } | undefined;
+      if (firstRef) {
+        d.prepare('UPDATE reference_image SET active = 1 WHERE id = ? AND owner_id = ?').run(firstRef.id, LOCAL_OWNER);
+      }
     }
   }).immediate();
 }
@@ -462,10 +484,15 @@ function resumeInterruptedJobs(d: Database.Database): void {
   // A production build can touch module code; never start generations then.
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
 
-  const queuedFits = d.prepare("SELECT id FROM try_on_job WHERE status = 'queued' ORDER BY id").all() as Array<{ id: number }>;
-  const queuedVideos = d.prepare("SELECT id FROM video_job WHERE status = 'queued' ORDER BY id").all() as Array<{ id: number }>;
+  type Pending = { id: number; owner_id: string };
+  const queuedFits = d.prepare("SELECT id, owner_id FROM try_on_job WHERE status = 'queued' ORDER BY id").all() as Pending[];
+  const queuedVideos = d.prepare("SELECT id, owner_id FROM video_job WHERE status = 'queued' ORDER BY id").all() as Pending[];
+  const runningFits = d.prepare("SELECT id, owner_id FROM try_on_job WHERE status = 'running'").all() as Pending[];
+  const runningVideos = d.prepare("SELECT id, owner_id FROM video_job WHERE status = 'running'").all() as Pending[];
 
-  d.prepare(
+  // One row at a time, scoped by owner: a boot-time sweep must never touch
+  // another account's jobs, and the CASE already reads updated_at per row.
+  const failFit = d.prepare(
     `UPDATE try_on_job
         SET status = 'failed',
             error = CASE
@@ -474,9 +501,11 @@ function resumeInterruptedJobs(d: Database.Database): void {
               ELSE 'interrupted by server restart (was still marked running, no worker after restart) — use retry to run it again'
             END,
             updated_at = datetime('now')
-      WHERE status = 'running'`
-  ).run(`-${FIT_STALE_MINUTES} minutes`);
-  d.prepare(
+      WHERE id = ? AND owner_id = ?`
+  );
+  for (const { id, owner_id } of runningFits) failFit.run(`-${FIT_STALE_MINUTES} minutes`, id, owner_id);
+
+  const failVideo = d.prepare(
     `UPDATE video_job
         SET status = 'failed',
             error = CASE
@@ -485,19 +514,20 @@ function resumeInterruptedJobs(d: Database.Database): void {
               ELSE 'interrupted by server restart (was still marked running, no worker after restart) — use retry to run it again'
             END,
             updated_at = datetime('now')
-      WHERE status = 'running'`
-  ).run(`-${VIDEO_STALE_MINUTES} minutes`);
+      WHERE id = ? AND owner_id = ?`
+  );
+  for (const { id, owner_id } of runningVideos) failVideo.run(`-${VIDEO_STALE_MINUTES} minutes`, id, owner_id);
 
-  for (const { id } of queuedFits) {
+  for (const { id, owner_id } of queuedFits) {
     enqueue(async () => {
       const { runTryOnJob } = await import('./jobs');
-      await runTryOnJob(id);
+      await runTryOnJob(id, owner_id);
     });
   }
-  for (const { id } of queuedVideos) {
+  for (const { id, owner_id } of queuedVideos) {
     enqueue(async () => {
       const { runVideoJob } = await import('./videos');
-      await runVideoJob(id);
+      await runVideoJob(id, owner_id);
     });
   }
 }

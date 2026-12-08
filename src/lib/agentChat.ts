@@ -1,4 +1,5 @@
 import { getDb } from './db';
+import { currentOwner } from './owner';
 import { smallDataUrl } from './thumbs';
 import { appendMemory, loadMemory } from './memory';
 import { log, logCall, latency } from './logger';
@@ -87,6 +88,7 @@ const ID_SPACES: Record<string, 'items' | 'looks' | 'videos' | 'backgrounds' | '
 
 export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResult> {
   const db = getDb();
+  const owner = currentOwner();
   const transcript = input.transcript.trim();
   const conversation = input.conversation || 'default';
   const t0 = Date.now();
@@ -110,7 +112,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
 
   // ---- Images: exactly what the user is looking at, plus the gallery. Each
   // image is numbered and labeled so the agent knows which is which. ----
-  const refRow = db.prepare('SELECT path FROM reference_image WHERE active = 1 ORDER BY id DESC LIMIT 1').get() as { path: string } | undefined;
+  const refRow = db.prepare('SELECT path FROM reference_image WHERE active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1').get(owner) as { path: string } | undefined;
   const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = [];
   const MAX_IMAGES = 13;
   // Every image we MEANT to attach but could not (missing file, undecodable,
@@ -140,7 +142,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   const stage = input.stage ?? (input.videoId ? 'video' : input.lookId ? 'fit' : 'reference');
   let stageLookId: number | null = null;
   if (stage === 'video' && input.videoId) {
-    const v = db.prepare('SELECT look_id FROM video_job WHERE id = ?').get(input.videoId) as { look_id: number } | undefined;
+    const v = db.prepare('SELECT look_id FROM video_job WHERE id = ? AND owner_id = ?').get(input.videoId, owner) as { look_id: number } | undefined;
     stageLookId = v?.look_id ?? null;
   } else if (stage === 'fit') {
     stageLookId = input.lookId ?? state.looks[0]?.id ?? null;
@@ -150,7 +152,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     stageLookId = input.lookId ?? state.looks[0]?.id ?? null;
   }
   if (stageLookId) {
-    const row = db.prepare('SELECT image_path FROM generated_look WHERE id = ?').get(stageLookId) as { image_path: string } | undefined;
+    const row = db.prepare('SELECT image_path FROM generated_look WHERE id = ? AND owner_id = ?').get(stageLookId, owner) as { image_path: string } | undefined;
     const l = state.looks.find((x) => x.id === stageLookId);
     const which =
       stage === 'video'
@@ -162,7 +164,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   // 3) The fits gallery: recent fits so the agent can see what is displayed.
   const gallery = state.looks.filter((l) => l.id !== stageLookId).slice(0, 5);
   for (const l of gallery) {
-    const row = db.prepare('SELECT image_path FROM generated_look WHERE id = ?').get(l.id) as { image_path: string } | undefined;
+    const row = db.prepare('SELECT image_path FROM generated_look WHERE id = ? AND owner_id = ?').get(l.id, owner) as { image_path: string } | undefined;
     if (row) addImage(row.image_path, 'outputs', `a fit in the gallery ("${l.name}", fit #${l.id})`);
   }
 
@@ -170,7 +172,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   const slotItemIds = new Set(Object.values(input.slots ?? {}).filter((v): v is number => typeof v === 'number'));
   const orderedItems = [...state.items.filter((it) => slotItemIds.has(it.id)), ...state.items.filter((it) => !slotItemIds.has(it.id))];
   for (const it of orderedItems.slice(0, 6)) {
-    const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ?').get(it.id) as { image_path: string } | undefined;
+    const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ? AND owner_id = ?').get(it.id, owner) as { image_path: string } | undefined;
     if (row) addImage(row.image_path, 'uploads', `a closet item (#${it.id} ${it.category})${slotItemIds.has(it.id) ? ' — currently in the fit' : ''}`);
   }
 
@@ -342,13 +344,14 @@ export function validateActions(rawActions: AgentAction[]): AgentAction[] {
 
 export function validateActionsDetailed(rawActions: AgentAction[]): { actions: AgentAction[]; rejections: Array<{ type: string; errorCode: string; summary: string }> } {
   const db = getDb();
+  const owner = currentOwner();
   const ids = {
-    items: new Set((db.prepare('SELECT id FROM closet_item WHERE archived = 0').all() as Array<{ id: number }>).map((r) => r.id)),
-    looks: new Set((db.prepare('SELECT id FROM generated_look').all() as Array<{ id: number }>).map((r) => r.id)),
-    videos: new Set((db.prepare('SELECT id FROM video_job').all() as Array<{ id: number }>).map((r) => r.id)),
-    backgrounds: new Set((db.prepare('SELECT id FROM background_asset WHERE archived = 0').all() as Array<{ id: number }>).map((r) => r.id)),
-    notes: new Set((db.prepare('SELECT id FROM user_note').all() as Array<{ id: number }>).map((r) => r.id)),
-    jobs: new Set((db.prepare('SELECT id FROM try_on_job').all() as Array<{ id: number }>).map((r) => r.id)),
+    items: new Set((db.prepare('SELECT id FROM closet_item WHERE archived = 0 AND owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
+    looks: new Set((db.prepare('SELECT id FROM generated_look WHERE owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
+    videos: new Set((db.prepare('SELECT id FROM video_job WHERE owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
+    backgrounds: new Set((db.prepare('SELECT id FROM background_asset WHERE archived = 0 AND owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
+    notes: new Set((db.prepare('SELECT id FROM user_note WHERE owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
+    jobs: new Set((db.prepare('SELECT id FROM try_on_job WHERE owner_id = ?').all(owner) as Array<{ id: number }>).map((r) => r.id)),
   };
   const byType = new Map(AGENT_ACTIONS.map((a) => [a.type, a]));
   const out: AgentAction[] = [];

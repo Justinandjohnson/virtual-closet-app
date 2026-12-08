@@ -6,6 +6,7 @@
 // must never import this file, or better-sqlite3 would land in the edge bundle.
 
 export * from './access-edge';
+import { currentOwner } from '@/lib/owner';
 
 const SPEND_CAP_ENV = 'MAX_PAID_ACTIONS_PER_DAY';
 const DEFAULT_MAX_PAID_ACTIONS_PER_DAY = 100;
@@ -13,11 +14,12 @@ const DEFAULT_MAX_PAID_ACTIONS_PER_DAY = 100;
 // One aggregate over the three tables that represent money already spent.
 // created_at defaults to datetime('now') (UTC) and is compared against the
 // same clock, so "today" is well defined and no extra table or index is needed.
+// Scoped per account: one visitor's busy day must not exhaust another's.
 const PAID_TODAY_SQL = `
   SELECT
-    (SELECT COUNT(*) FROM try_on_job WHERE created_at >= datetime('now', 'start of day'))
-    + (SELECT COUNT(*) FROM video_job WHERE created_at >= datetime('now', 'start of day'))
-    + (SELECT COUNT(*) FROM generated_look WHERE created_at >= datetime('now', 'start of day'))
+    (SELECT COUNT(*) FROM try_on_job WHERE created_at >= datetime('now', 'start of day') AND owner_id = ?)
+    + (SELECT COUNT(*) FROM video_job WHERE created_at >= datetime('now', 'start of day') AND owner_id = ?)
+    + (SELECT COUNT(*) FROM generated_look WHERE created_at >= datetime('now', 'start of day') AND owner_id = ?)
     AS paid
 `;
 
@@ -42,11 +44,11 @@ function configuredCap(): number {
   return Math.floor(parsed);
 }
 
-function paidActionsToday(): number {
+function paidActionsToday(owner: string): number {
   const row = loadDb()
     .getDb()
     .prepare(PAID_TODAY_SQL)
-    .get() as { paid?: number | null } | undefined;
+    .get(owner, owner, owner) as { paid?: number | null } | undefined;
   return typeof row?.paid === 'number' ? row.paid : 0;
 }
 
@@ -61,7 +63,7 @@ export interface SpendCap {
 export function spendGuard(): SpendCap | null {
   try {
     const cap = configuredCap();
-    const used = paidActionsToday();
+    const used = paidActionsToday(currentOwner());
     if (used < cap) return null;
     return {
       status: 429,

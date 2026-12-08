@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { fileUrl } from '@/lib/storage';
 import { redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 const LOOK_QUERY = `
 SELECT g.id, g.image_path, g.alt_text, g.rating, g.favorite, g.created_at,
@@ -9,8 +11,9 @@ SELECT g.id, g.image_path, g.alt_text, g.rating, g.favorite, g.created_at,
        j.model AS job_model, j.error AS job_error, j.cost_usd AS job_cost_usd,
        r.id AS recipe_id, r.name AS recipe_name, r.aesthetic AS recipe_aesthetic
 FROM generated_look g
-JOIN try_on_job j ON j.id = g.job_id
-JOIN outfit_recipe r ON r.id = j.recipe_id
+JOIN try_on_job j ON j.id = g.job_id AND j.owner_id = ?
+JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+WHERE g.owner_id = ?
 `;
 
 interface LookRow {
@@ -51,12 +54,15 @@ function toLook(row: LookRow) {
   };
 }
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = withOwner(async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const { id } = await params;
 
-    const row = db.prepare(`${LOOK_QUERY} WHERE g.id = ?`).get(id) as LookRow | undefined;
+    const row = db
+      .prepare(`${LOOK_QUERY} AND g.id = ?`)
+      .get(owner, owner, owner, id) as LookRow | undefined;
     if (!row) {
       return NextResponse.json({ error: 'look not found' }, { status: 404 });
     }
@@ -65,32 +71,34 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = withOwner(async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const { id } = await params;
-    const existing = db.prepare('SELECT id FROM generated_look WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT id FROM generated_look WHERE id = ? AND owner_id = ?').get(id, owner);
     if (!existing) {
       return NextResponse.json({ error: 'look not found' }, { status: 404 });
     }
-    db.prepare('DELETE FROM video_job WHERE look_id = ?').run(id);
-    db.prepare('DELETE FROM generated_look WHERE id = ?').run(id);
+    db.prepare('DELETE FROM video_job WHERE look_id = ? AND owner_id = ?').run(id, owner);
+    db.prepare('DELETE FROM generated_look WHERE id = ? AND owner_id = ?').run(id, owner);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = withOwner(async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const { id } = await params;
     const body: Record<string, unknown> = await req.json();
 
-    const existing = db.prepare('SELECT id FROM generated_look WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT id FROM generated_look WHERE id = ? AND owner_id = ?').get(id, owner);
     if (!existing) {
       return NextResponse.json({ error: 'look not found' }, { status: 404 });
     }
@@ -115,17 +123,21 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       vals.push(String(body.altText));
     }
     if (!sets.length) {
-      const row = db.prepare(`${LOOK_QUERY} WHERE g.id = ?`).get(id) as LookRow;
+      const row = db
+        .prepare(`${LOOK_QUERY} AND g.id = ?`)
+        .get(owner, owner, owner, id) as LookRow;
       return NextResponse.json(toLook(row));
     }
 
-    vals.push(id);
-    db.prepare(`UPDATE generated_look SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    vals.push(id, owner);
+    db.prepare(`UPDATE generated_look SET ${sets.join(', ')} WHERE id = ? AND owner_id = ?`).run(...vals);
 
-    const row = db.prepare(`${LOOK_QUERY} WHERE g.id = ?`).get(id) as LookRow;
+    const row = db
+        .prepare(`${LOOK_QUERY} AND g.id = ?`)
+        .get(owner, owner, owner, id) as LookRow;
     return NextResponse.json(toLook(row));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

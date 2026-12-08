@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { UPLOADS_DIR, OUTPUTS_DIR } from './db';
+import { UPLOADS_DIR, OUTPUTS_DIR, LOCAL_OWNER } from './db';
+import { currentOwner } from './owner';
 
 const EXT_TO_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -27,6 +28,15 @@ function saveBuffer(dir: string, buffer: Buffer, filename: string): { path: stri
   return { path: name, name, mime: EXT_TO_MIME[ext] ?? 'application/octet-stream' };
 }
 
+// Per-account directory. `accounts/<id>` namespaces every hosted account's
+// bytes, so one person's photo can never be reached through another person's
+// URL. The local/desktop owner keeps the historical flat layout, which means
+// existing installs need no data migration.
+function ownerDir(base: string): string {
+  const owner = currentOwner();
+  return owner === LOCAL_OWNER ? base : path.join(base, 'accounts', owner);
+}
+
 // Deterministic upload filename (content hash), so identical images map to the
 // same file. Used for dedupe: dropping the same photo twice must not duplicate.
 export function uploadNameFor(buffer: Buffer, filename: string): string {
@@ -35,15 +45,15 @@ export function uploadNameFor(buffer: Buffer, filename: string): string {
 }
 
 export function saveUpload(buffer: Buffer, filename: string) {
-  return saveBuffer(UPLOADS_DIR, buffer, filename);
+  return saveBuffer(ownerDir(UPLOADS_DIR), buffer, filename);
 }
 
 export function saveOutput(buffer: Buffer, filename: string) {
-  return saveBuffer(OUTPUTS_DIR, buffer, filename);
+  return saveBuffer(ownerDir(OUTPUTS_DIR), buffer, filename);
 }
 
 export function resolveFilePath(kind: 'uploads' | 'outputs', name: string): string {
-  const base = kind === 'uploads' ? UPLOADS_DIR : OUTPUTS_DIR;
+  const base = ownerDir(kind === 'uploads' ? UPLOADS_DIR : OUTPUTS_DIR);
   const full = path.resolve(base, path.basename(name));
   const baseResolved = path.resolve(base);
   if (!full.startsWith(baseResolved + path.sep)) throw new Error('unsafe path');

@@ -1,4 +1,5 @@
 import { getDb } from './db';
+import { currentOwner } from './owner';
 
 export interface MemoryTurn {
   id: number;
@@ -27,14 +28,15 @@ export function appendMemory(conversation: string, role: MemoryTurn['role'], con
   // agent_memory grow for the life of the install. Keeping the newest `limit`
   // rows is the retention policy; the read path already asks for 12.
   db.transaction(() => {
-    db.prepare('INSERT INTO agent_memory (conversation, role, content) VALUES (?, ?, ?)').run(conversation, role, content);
+    db.prepare('INSERT INTO agent_memory (conversation, role, content, owner_id) VALUES (?, ?, ?, ?)').run(conversation, role, content, currentOwner());
     db.prepare(
       `DELETE FROM agent_memory
         WHERE conversation = ?
+          AND owner_id = ?
           AND id NOT IN (
-            SELECT id FROM agent_memory WHERE conversation = ? ORDER BY id DESC LIMIT ?
+            SELECT id FROM agent_memory WHERE conversation = ? AND owner_id = ? ORDER BY id DESC LIMIT ?
           )`
-    ).run(conversation, conversation, limit);
+    ).run(conversation, currentOwner(), conversation, currentOwner(), limit);
   })();
 }
 
@@ -42,13 +44,13 @@ export function appendMemory(conversation: string, role: MemoryTurn['role'], con
 export function loadMemory(conversation: string, limit = 12): MemoryTurn[] {
   const db = getDb();
   const rows = db
-    .prepare('SELECT * FROM agent_memory WHERE conversation = ? ORDER BY id DESC LIMIT ?')
-    .all(conversation, limit) as MemoryTurn[];
+    .prepare('SELECT * FROM agent_memory WHERE conversation = ? AND owner_id = ? ORDER BY id DESC LIMIT ?')
+    .all(conversation, currentOwner(), limit) as MemoryTurn[];
   return rows.reverse();
 }
 
 export function clearMemory(conversation: string): void {
-  getDb().prepare('DELETE FROM agent_memory WHERE conversation = ?').run(conversation);
+  getDb().prepare('DELETE FROM agent_memory WHERE conversation = ? AND owner_id = ?').run(conversation, currentOwner());
 }
 
 export function listConversations(limit = 20): Array<{ conversation: string; last: string; turns: number }> {
@@ -56,7 +58,7 @@ export function listConversations(limit = 20): Array<{ conversation: string; las
   return db
     .prepare(
       `SELECT conversation, MAX(created_at) AS last, COUNT(*) AS turns
-       FROM agent_memory GROUP BY conversation ORDER BY last DESC LIMIT ?`
+       FROM agent_memory WHERE owner_id = ? GROUP BY conversation ORDER BY last DESC LIMIT ?`
     )
-    .all(limit) as Array<{ conversation: string; last: string; turns: number }>;
+    .all(currentOwner(), limit) as Array<{ conversation: string; last: string; turns: number }>;
 }

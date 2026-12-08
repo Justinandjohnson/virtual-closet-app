@@ -1,4 +1,6 @@
+import type Database from 'better-sqlite3';
 import { getDb } from './db';
+import { withOwner } from './owner';
 import { getVideoProvider } from './providers';
 import { fileUrl, saveOutput } from './storage';
 import type { VideoTryOnInput } from './providers/types';
@@ -88,18 +90,40 @@ function fastStartMp4(bytes: Buffer): Buffer {
   }
 }
 
-export async function runVideoJob(jobId: number): Promise<void> {
+type VideoJobRow = {
+  id: number;
+  look_id: number;
+  motion_prompt: string;
+  provider: string;
+  model: string;
+  operation_id: string | null;
+  status: string;
+  owner_id: string;
+};
+
+export async function runVideoJob(jobId: number, ownerId: string): Promise<void> {
   const db = getDb();
-  const job = db.prepare('SELECT * FROM video_job WHERE id = ?').get(jobId) as
-    | { id: number; look_id: number; motion_prompt: string; provider: string; model: string; operation_id: string | null; status: string }
+  const job = db.prepare('SELECT * FROM video_job WHERE id = ? AND owner_id = ?').get(jobId, ownerId) as
+    | VideoJobRow
     | undefined;
   if (!job) return;
 
-  const claimed = db.prepare("UPDATE video_job SET status = 'running', updated_at = datetime('now') WHERE id = ? AND status = 'queued'").run(jobId);
+  // The serial queue drains long after the request that queued this job has
+  // returned, so there is no ambient owner context here. Re-enter explicitly:
+  // the provider key, the output path and every statement below resolve the
+  // owner from this context.
+  await withOwner(job.owner_id, () => execVideoJob(db, job));
+}
+
+async function execVideoJob(db: Database.Database, job: VideoJobRow): Promise<void> {
+  const owner = job.owner_id;
+  const jobId = job.id;
+
+  const claimed = db.prepare("UPDATE video_job SET status = 'running', updated_at = datetime('now') WHERE id = ? AND status = 'queued' AND owner_id = ?").run(jobId, owner);
   if (claimed.changes === 0) return;
 
   try {
-    const look = db.prepare('SELECT * FROM generated_look WHERE id = ?').get(job.look_id) as
+    const look = db.prepare('SELECT * FROM generated_look WHERE id = ? AND owner_id = ?').get(job.look_id, owner) as
       | { id: number; image_path: string; recipe_snapshot: string }
       | undefined;
     if (!look) throw new Error(`look ${job.look_id} not found`);
@@ -111,8 +135,8 @@ export async function runVideoJob(jobId: number): Promise<void> {
     const garmentBits: string[] = [];
     if (itemIds.length) {
       const rows = db
-        .prepare('SELECT category, colors, material, description FROM closet_item WHERE id IN (' + itemIds.map(() => '?').join(',') + ') AND archived = 0')
-        .all(...itemIds) as Array<{ category: string; colors: string; material: string; description: string }>;
+        .prepare('SELECT category, colors, material, description FROM closet_item WHERE id IN (' + itemIds.map(() => '?').join(',') + ') AND archived = 0 AND owner_id = ?')
+        .all(...itemIds, owner) as Array<{ category: string; colors: string; material: string; description: string }>;
       for (const r of rows) {
         const bits = [r.category];
         if (r.colors) bits.push(r.colors);
@@ -126,7 +150,7 @@ export async function runVideoJob(jobId: number): Promise<void> {
     if (garmentBits.length) summaryBits.push(`garments: ${garmentBits.join('; ')}`);
     const summary = summaryBits.filter(Boolean).join(' — ');
 
-    const profile = db.prepare('SELECT height_cm, weight_kg, build, fit_prefs FROM user_profile ORDER BY id LIMIT 1').get() as
+    const profile = db.prepare('SELECT height_cm, weight_kg, build, fit_prefs FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as
       | { height_cm: number | null; weight_kg: number | null; build: string; fit_prefs: string }
       | undefined;
 
@@ -152,17 +176,17 @@ export async function runVideoJob(jobId: number): Promise<void> {
     const finalBytes = result.contentType.includes('svg') ? bytes : fastStartMp4(bytes);
     const saved = saveOutput(finalBytes, result.contentType.includes('svg') ? 'video.svg' : 'video.mp4');
 
-    db.prepare("UPDATE video_job SET status = 'succeeded', output_path = ?, drift_score = ?, cost_usd = ?, model = ?, params = ?, updated_at = datetime('now') WHERE id = ?")
+    db.prepare("UPDATE video_job SET status = 'succeeded', output_path = ?, drift_score = ?, cost_usd = ?, model = ?, params = ?, updated_at = datetime('now') WHERE id = ? AND owner_id = ?")
       .run(saved.path, result.driftScore, result.costUsd, result.model, JSON.stringify({
         ...result.meta,
         motionPrompt: input.motionPrompt,
         outfitSummary: input.outfitSummary,
         bodyProfile: input.bodyProfile,
-      }), jobId);
+      }), jobId, owner);
     recordOperation(job.operation_id || '', 'makeVideo', 'completed', { jobId }, jobId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    db.prepare("UPDATE video_job SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ?").run(msg.slice(0, 2000), jobId);
+    db.prepare("UPDATE video_job SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ? AND owner_id = ?").run(msg.slice(0, 2000), jobId, owner);
     recordOperation(job.operation_id || '', 'makeVideo', 'uncertain', { jobId }, jobId, msg.slice(0, 500));
   }
 }

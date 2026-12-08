@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { searchCloset, listCategory } from '@/lib/closetSearch';
+import { withOwner } from '@/lib/route';
 
-export async function GET(req: NextRequest) {
+export const GET = withOwner(async function GET(req: NextRequest) {
   try {
     const q = req.nextUrl.searchParams.get('q') || '';
     const category = req.nextUrl.searchParams.get('category');
@@ -13,4 +14,4 @@ export async function GET(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'closet search failed', code: 'search_failed' }, { status: 500 });
   }
-}
+});

@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { loadNotes, saveNote, deleteNote } from '@/lib/notes';
+import { withOwner } from '@/lib/route';
 
 // Durable notes the agent keeps about the user. The agent writes here via the
 // save_note / delete_note tools; both agents read them from the app state.
-export async function GET() {
+export const GET = withOwner(async function GET() {
   try {
     return NextResponse.json({ notes: loadNotes() });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const body: Record<string, unknown> = await req.json();
     const content = typeof body.content === 'string' ? body.content : '';
@@ -24,9 +25,9 @@ export async function POST(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(req: NextRequest) {
+export const DELETE = withOwner(async function DELETE(req: NextRequest) {
   try {
     const url = new URL(req.url);
     const qid = url.searchParams.get('id');
@@ -44,4 +45,4 @@ export async function DELETE(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

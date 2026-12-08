@@ -7,6 +7,8 @@ import { MAX_REMOTE_BYTES, imageDims, readCapped, sniffPhoto, type Photo } from 
 import { assertPublicUrl, BlockedUrlError, fetchPublic } from '@/app/api/_lib/urls';
 import { trackDecompose, trackTagging } from '@/app/api/_lib/work';
 import { errText, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 // Scraping + N downloads + tagging can run for minutes; keep the response
 // deadline explicit and stop the loop before the runtime kills the request.
@@ -65,7 +67,7 @@ async function download(rawUrl: string): Promise<Photo | null> {
   }
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   const t0 = Date.now();
   try {
     const body: Record<string, unknown> = await req.json();
@@ -119,6 +121,7 @@ export async function POST(req: NextRequest) {
     logCall('pinterest', 'scrape', { ms: Date.now() - t0, ok: pins.length > 0, detail: { found: pins.length, query: query || boardUrl } });
 
     const db = getDb();
+    const owner = currentOwner();
     const imported: Array<{ id: number; imageUrl: string }> = [];
     let timedOut = false;
     for (const pin of pins) {
@@ -140,19 +143,19 @@ export async function POST(req: NextRequest) {
       // and identical pins never create duplicate closet items.
       const name = uploadNameFor(photo.buffer, `pin${photo.ext}`);
       const existing = db
-        .prepare('SELECT id, image_path FROM closet_item WHERE image_path = ? AND archived = 0 LIMIT 1')
-        .get(name) as { id: number; image_path: string } | undefined;
+        .prepare('SELECT id, image_path FROM closet_item WHERE image_path = ? AND archived = 0 AND owner_id = ? LIMIT 1')
+        .get(name, owner) as { id: number; image_path: string } | undefined;
       if (existing) {
         imported.push({ id: existing.id, imageUrl: fileUrl('uploads', existing.image_path) });
         continue;
       }
       const saved = saveUpload(photo.buffer, `pin${photo.ext}`);
       const info = db
-        .prepare('INSERT INTO closet_item (image_path, category, source_name, decompose_status) VALUES (?, ?, ?, ?)')
-        .run(saved.path, 'other', pin.imageUrl, 'queued');
+        .prepare('INSERT INTO closet_item (image_path, category, source_name, decompose_status, owner_id) VALUES (?, ?, ?, ?, ?)')
+        .run(saved.path, 'other', pin.imageUrl, 'queued', owner);
       const itemId = Number(info.lastInsertRowid);
-      trackTagging(itemId);
-      trackDecompose(itemId);
+      trackTagging(itemId, owner);
+      trackDecompose(itemId, owner);
       imported.push({ id: itemId, imageUrl: fileUrl('uploads', saved.path) });
     }
 
@@ -162,4 +165,4 @@ export async function POST(req: NextRequest) {
     logCall('pinterest', 'import', { ms: Date.now() - t0, ok: false, error: redactSecrets(errText(err)).slice(0, 400) });
     return NextResponse.json({ error: 'pinterest import failed', code: 'pinterest_failed' }, { status: 500 });
   }
-}
+});

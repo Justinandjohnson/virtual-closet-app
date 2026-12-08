@@ -4,6 +4,7 @@
 // agent's eyes — both the text agent (per turn) and the voice agent (at connect
 // and on demand via get_app_state) read the same snapshot.
 import { getDb } from './db';
+import { currentOwner } from './owner';
 import { fileUrl } from './storage';
 import { ffmpegAvailable, FFMPEG_MISSING_MESSAGE } from './image-downscale';
 
@@ -79,60 +80,63 @@ function parseGarments(raw: string): Array<{ id: string; label: string; category
 
 export function buildAppState(ui: UiState = {}, opts: { compact?: boolean } = {}): { state: AppState; text: string } {
   const db = getDb();
+  const owner = currentOwner();
 
-  const profileRow = db.prepare('SELECT height_cm, weight_kg, build, fit_prefs FROM user_profile ORDER BY id LIMIT 1').get() as
+  const profileRow = db.prepare('SELECT height_cm, weight_kg, build, fit_prefs FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as
     | { height_cm: number | null; weight_kg: number | null; build: string; fit_prefs: string }
     | undefined;
-  const refRow = db.prepare('SELECT id, path FROM reference_image WHERE active = 1 ORDER BY id DESC LIMIT 1').get() as { id: number; path: string } | undefined;
+  const refRow = db.prepare('SELECT id, path FROM reference_image WHERE active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1').get(owner) as { id: number; path: string } | undefined;
 
   const itemRows = db
-    .prepare("SELECT id, image_path, category, colors, material, description, COALESCE(outfit_summary,'') AS outfit_summary, COALESCE(garments,'[]') AS garments FROM closet_item WHERE archived = 0 ORDER BY id")
-    .all() as Array<{ id: number; image_path: string; category: string; colors: string; material: string; description: string; outfit_summary: string; garments: string }>;
+    .prepare("SELECT id, image_path, category, colors, material, description, COALESCE(outfit_summary,'') AS outfit_summary, COALESCE(garments,'[]') AS garments FROM closet_item WHERE archived = 0 AND owner_id = ? ORDER BY id")
+    .all(owner) as Array<{ id: number; image_path: string; category: string; colors: string; material: string; description: string; outfit_summary: string; garments: string }>;
   const lookRows = db
     .prepare(
       `SELECT g.id, g.image_path, g.favorite, g.created_at, g.recipe_snapshot, g.job_id, r.name, r.aesthetic
        FROM generated_look g
-       JOIN try_on_job j ON j.id = g.job_id
-       JOIN outfit_recipe r ON r.id = j.recipe_id
+       JOIN try_on_job j ON j.id = g.job_id AND j.owner_id = ?
+       JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+       WHERE g.owner_id = ?
        ORDER BY g.id DESC`
     )
-    .all() as Array<{ id: number; image_path: string; favorite: number; created_at: string; recipe_snapshot: string; job_id: number; name: string; aesthetic: string }>;
+    .all(owner, owner, owner) as Array<{ id: number; image_path: string; favorite: number; created_at: string; recipe_snapshot: string; job_id: number; name: string; aesthetic: string }>;
   const videoRows = db
     .prepare(
       `SELECT id, look_id, status, model, error, output_path,
               CAST((julianday('now') - julianday(updated_at)) * 86400 AS INTEGER) AS age_sec
-       FROM video_job ORDER BY id DESC`
+       FROM video_job WHERE owner_id = ? ORDER BY id DESC`
     )
-    .all() as Array<{ id: number; look_id: number; status: string; model: string; error: string | null; output_path: string | null; age_sec: number }>;
+    .all(owner) as Array<{ id: number; look_id: number; status: string; model: string; error: string | null; output_path: string | null; age_sec: number }>;
   const jobRows = db
     .prepare(
       `SELECT j.id, j.status, j.error, j.model, j.cost_usd, j.recipe_id, r.name AS recipe_name,
               g.id AS look_id,
               CAST((julianday('now') - julianday(j.updated_at)) * 86400 AS INTEGER) AS age_sec
        FROM try_on_job j
-       JOIN outfit_recipe r ON r.id = j.recipe_id
-       LEFT JOIN generated_look g ON g.job_id = j.id
+       JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+       LEFT JOIN generated_look g ON g.job_id = j.id AND g.owner_id = ?
+       WHERE j.owner_id = ?
        ORDER BY j.id DESC LIMIT 10`
     )
-    .all() as Array<{ id: number; status: string; error: string | null; model: string; cost_usd: number | null; recipe_id: number; recipe_name: string; look_id: number | null; age_sec: number }>;
+    .all(owner, owner, owner) as Array<{ id: number; status: string; error: string | null; model: string; cost_usd: number | null; recipe_id: number; recipe_name: string; look_id: number | null; age_sec: number }>;
   const bgRows = db
-    .prepare('SELECT id, image_path, source, label FROM background_asset WHERE archived = 0 ORDER BY id DESC')
-    .all() as Array<{ id: number; image_path: string; source: string; label: string }>;
+    .prepare('SELECT id, image_path, source, label FROM background_asset WHERE archived = 0 AND owner_id = ? ORDER BY id DESC')
+    .all(owner) as Array<{ id: number; image_path: string; source: string; label: string }>;
   const recipeRows = db
-    .prepare('SELECT id, name, aesthetic, background, slots FROM outfit_recipe ORDER BY id DESC LIMIT 40')
-    .all() as Array<{ id: number; name: string; aesthetic: string; background: string; slots: string }>;
-  const noteRows = db.prepare('SELECT id, content, created_at FROM user_note ORDER BY id ASC LIMIT 50').all() as Array<{ id: number; content: string; created_at: string }>;
+    .prepare('SELECT id, name, aesthetic, background, slots FROM outfit_recipe WHERE owner_id = ? ORDER BY id DESC LIMIT 40')
+    .all(owner) as Array<{ id: number; name: string; aesthetic: string; background: string; slots: string }>;
+  const noteRows = db.prepare('SELECT id, content, created_at FROM user_note WHERE owner_id = ? ORDER BY id ASC LIMIT 50').all(owner) as Array<{ id: number; content: string; created_at: string }>;
   const pendingFitRows = db
     .prepare(
       `SELECT j.id, j.status, j.provider, j.model, r.name,
               CAST((julianday('now') - julianday(j.updated_at)) * 86400 AS INTEGER) AS age_sec
-       FROM try_on_job j JOIN outfit_recipe r ON r.id = j.recipe_id
-       WHERE j.status IN ('queued','running') ORDER BY j.id DESC LIMIT 5`
+       FROM try_on_job j JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+       WHERE j.status IN ('queued','running') AND j.owner_id = ? ORDER BY j.id DESC LIMIT 5`
     )
-    .all() as Array<{ id: number; status: string; provider: string; model: string; name: string; age_sec: number }>;
+    .all(owner, owner) as Array<{ id: number; status: string; provider: string; model: string; name: string; age_sec: number }>;
   const pendingVideoRows = db
-    .prepare(`SELECT id, look_id, status FROM video_job WHERE status IN ('queued','running') ORDER BY id DESC LIMIT 5`)
-    .all() as Array<{ id: number; look_id: number; status: string }>;
+    .prepare(`SELECT id, look_id, status FROM video_job WHERE status IN ('queued','running') AND owner_id = ? ORDER BY id DESC LIMIT 5`)
+    .all(owner) as Array<{ id: number; look_id: number; status: string }>;
 
   const state: AppState = {
     reference: refRow ? { id: refRow.id, imageUrl: fileUrl('uploads', refRow.path) } : null,

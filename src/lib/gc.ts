@@ -1,3 +1,6 @@
+// scope-audit: global
+// The orphan sweeper is machine-wide on purpose: it must see every account's
+// rows, otherwise it would delete the files of every account it could not see.
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDb, OUTPUTS_DIR } from './db';
@@ -31,6 +34,16 @@ export interface PruneOrphansResult {
   /** Total bytes across `orphans`. */
   bytes: number;
   errors: string[];
+}
+
+/** Every regular file under `dir`, as a path relative to `root`. */
+function walkFiles(root: string, dir: string, out: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(root, full, out);
+    else if (entry.isFile()) out.push(path.relative(root, full));
+  }
+  return out;
 }
 
 function addName(set: Set<string>, value: unknown): void {
@@ -125,9 +138,12 @@ export function pruneOrphanedFiles(options: PruneOrphansOptions = {}): PruneOrph
     return result;
   }
 
-  let entries: fs.Dirent[];
+  // Hosted accounts keep their files one level down, under accounts/<id>/, so
+  // the sweep has to descend rather than look only at the top level. The
+  // relative path is what gets reported and unlinked.
+  let filesOnDisk: string[] = [];
   try {
-    entries = fs.readdirSync(OUTPUTS_DIR, { withFileTypes: true });
+    filesOnDisk = walkFiles(OUTPUTS_DIR, OUTPUTS_DIR);
   } catch (err) {
     result.errors.push(`could not list outputs: ${err instanceof Error ? err.message : String(err)}`);
     return result;
@@ -135,34 +151,34 @@ export function pruneOrphanedFiles(options: PruneOrphansOptions = {}): PruneOrph
 
   const cutoff = Date.now() - minAgeMs;
 
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
+  for (const rel of filesOnDisk) {
     result.scanned += 1;
+    const base = path.basename(rel);
 
-    if (names.has(entry.name)) {
+    if (names.has(base)) {
       result.referenced += 1;
       continue;
     }
 
-    const full = path.join(OUTPUTS_DIR, entry.name);
+    const full = path.join(OUTPUTS_DIR, rel);
     let stat: fs.Stats;
     try {
       stat = fs.statSync(full);
     } catch (err) {
-      result.errors.push(`stat ${entry.name}: ${err instanceof Error ? err.message : String(err)}`);
+      result.errors.push(`stat ${rel}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
     if (stat.mtimeMs > cutoff) continue;
 
-    result.orphans.push(entry.name);
+    result.orphans.push(rel);
     result.bytes += stat.size;
 
     if (dryRun) continue;
     try {
       fs.unlinkSync(full);
-      result.deleted.push(entry.name);
+      result.deleted.push(rel);
     } catch (err) {
-      result.errors.push(`delete ${entry.name}: ${err instanceof Error ? err.message : String(err)}`);
+      result.errors.push(`delete ${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

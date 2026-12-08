@@ -1,0 +1,29 @@
+# Virtual Closet on one VM.
+#
+# Configuration is read from .env (copy .env.example to .env and fill it in).
+# Persistent data lives in the named volume `vc-data`, mounted at /data.
+services:
+  app:
+    build: .
+    image: virtual-closet:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Force the container storage path regardless of anything in .env.
+      APP_STORAGE_DIR: /data
+    ports:
+      - "3000:3000"
+    volumes:
+      - vc-data:/data
+    # There is no application health route in this app, so this only proves the
+    # server answers HTTP (200 unauthenticated, or 401 when an access code is set).
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ | grep -Eq '^(200|3[0-9][0-9]|401)$'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  vc-data:

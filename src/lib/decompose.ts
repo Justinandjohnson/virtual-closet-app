@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getDb } from './db';
+import { currentOwner } from './owner';
 import { readFile, saveUpload, mimeForName, dataUrlFromBuffer, resolveFilePath } from './storage';
 import { CATEGORIES } from './types';
 import { logCall } from './logger';
@@ -247,18 +248,20 @@ export async function decomposeImage(imagePath: string): Promise<Breakdown> {
 // never throws, and marks the row failed when anything goes wrong.
 export async function decomposeItem(itemId: number): Promise<void> {
   const db = getDb();
+  const owner = currentOwner();
   try {
-    const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ?').get(itemId) as
+    const row = db.prepare('SELECT image_path FROM closet_item WHERE id = ? AND owner_id = ?').get(itemId, owner) as
       | { image_path: string }
       | undefined;
     if (!row) return;
 
     const breakdown = await decomposeImage(row.image_path);
-    db.prepare('UPDATE closet_item SET outfit_summary = ?, garments = ?, decompose_status = ? WHERE id = ?').run(
+    db.prepare('UPDATE closet_item SET outfit_summary = ?, garments = ?, decompose_status = ? WHERE id = ? AND owner_id = ?').run(
       breakdown.outfitSummary,
       JSON.stringify(breakdown.garments),
       'done',
-      itemId
+      itemId,
+      owner
     );
     // Keep the search index fresh for this item's new summary + garments.
     try {
@@ -270,7 +273,7 @@ export async function decomposeItem(itemId: number): Promise<void> {
     // Mark failure without throwing; the columns may not exist yet, so ignore
     // a secondary error from the status update too.
     try {
-      db.prepare("UPDATE closet_item SET decompose_status = 'failed' WHERE id = ?").run(itemId);
+      db.prepare("UPDATE closet_item SET decompose_status = 'failed' WHERE id = ? AND owner_id = ?").run(itemId, owner);
     } catch {
       /* schema not migrated yet */
     }

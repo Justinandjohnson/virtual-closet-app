@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDb, DATA_DIR, UPLOADS_DIR, OUTPUTS_DIR } from './db';
+import { currentOwner } from './owner';
 import { parseJson } from './types';
 
 // Exports EVERYTHING the user owns into a single folder, so it can be opened
@@ -48,6 +49,7 @@ interface ItemRow {
 
 export function exportAll(): ExportResult {
   const db = getDb();
+  const owner = currentOwner();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const root = path.join(DATA_DIR, 'exports', `virtual-closet-export-${stamp}`);
   fs.mkdirSync(root, { recursive: true });
@@ -57,8 +59,8 @@ export function exportAll(): ExportResult {
 
   // ---- The closet (every garment: the source of the tags) ----
   const items = db
-    .prepare("SELECT id, image_path, category, colors, material, description, COALESCE(outfit_summary,'') AS outfit_summary, COALESCE(garments,'[]') AS garments FROM closet_item WHERE archived = 0 ORDER BY id")
-    .all() as ItemRow[];
+    .prepare("SELECT id, image_path, category, colors, material, description, COALESCE(outfit_summary,'') AS outfit_summary, COALESCE(garments,'[]') AS garments FROM closet_item WHERE archived = 0 AND owner_id = ? ORDER BY id")
+    .all(owner) as ItemRow[];
   for (const it of items) {
     const ext = extOf(it.image_path, '.png');
     const file = `item-${it.id}${ext}`;
@@ -85,7 +87,7 @@ export function exportAll(): ExportResult {
   }
 
   // ---- The person photo (identity source) ----
-  const ref = db.prepare('SELECT id, path FROM reference_image WHERE active = 1 ORDER BY id DESC LIMIT 1').get() as
+  const ref = db.prepare('SELECT id, path FROM reference_image WHERE active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1').get(owner) as
     | { id: number; path: string }
     | undefined;
   if (ref) {
@@ -109,11 +111,12 @@ export function exportAll(): ExportResult {
               g.job_id, j.prompt, j.model, j.status AS job_status, j.cost_usd,
               r.name, r.aesthetic, r.background, r.slots AS recipe_slots
        FROM generated_look g
-       JOIN try_on_job j ON j.id = g.job_id
-       JOIN outfit_recipe r ON r.id = j.recipe_id
+       JOIN try_on_job j ON j.id = g.job_id AND j.owner_id = ?
+       JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+       WHERE g.owner_id = ?
        ORDER BY g.id`
     )
-    .all() as Array<{
+    .all(owner, owner, owner) as Array<{
     id: number;
     image_path: string;
     created_at: string;
@@ -174,12 +177,13 @@ export function exportAll(): ExportResult {
     .prepare(
       `SELECT v.id, v.look_id, v.status, v.model, v.error, v.output_path, v.motion_prompt, v.created_at, r.name
        FROM video_job v
-       JOIN generated_look g ON g.id = v.look_id
-       JOIN try_on_job j ON j.id = g.job_id
-       JOIN outfit_recipe r ON r.id = j.recipe_id
+       JOIN generated_look g ON g.id = v.look_id AND g.owner_id = ?
+       JOIN try_on_job j ON j.id = g.job_id AND j.owner_id = ?
+       JOIN outfit_recipe r ON r.id = j.recipe_id AND r.owner_id = ?
+       WHERE v.owner_id = ?
        ORDER BY v.id`
     )
-    .all() as Array<{
+    .all(owner, owner, owner, owner) as Array<{
     id: number;
     look_id: number;
     status: string;

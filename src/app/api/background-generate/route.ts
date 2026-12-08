@@ -6,6 +6,8 @@ import { logCall } from '@/lib/logger';
 import { sniffPhoto } from '@/app/api/_lib/upload';
 import { spendGuard } from '@/app/api/_lib/access';
 import { errText, providerFailure, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 // Two sequential generations: this is the longest synchronous route in the app.
 export const maxDuration = 300;
@@ -13,7 +15,7 @@ export const maxDuration = 300;
 // Generate a brand-new background image from a text description, then composite
 // the person (from the active reference) onto it. The ORIGINAL reference photo
 // is never overwritten — the result is returned as a new image the UI can show.
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   const t0 = Date.now();
   // Cost gate first: this route runs TWO paid generations. Running it outside
   // the try keeps a guard failure from being reported as a generation failure.
@@ -27,13 +29,14 @@ export async function POST(req: NextRequest) {
     }
 
     const db = getDb();
-    const profile = db.prepare('SELECT id FROM user_profile ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+    const owner = currentOwner();
+    const profile = db.prepare('SELECT id FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as { id: number } | undefined;
     if (!profile) {
       return NextResponse.json({ error: 'no profile yet' }, { status: 400 });
     }
     const ref = db
-      .prepare('SELECT id, path FROM reference_image WHERE profile_id = ? AND active = 1 ORDER BY id DESC LIMIT 1')
-      .get(profile.id) as { id: number; path: string } | undefined;
+      .prepare('SELECT id, path FROM reference_image WHERE profile_id = ? AND active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1')
+      .get(profile.id, owner) as { id: number; path: string } | undefined;
     if (!ref) {
       return NextResponse.json({ error: 'no reference photo yet' }, { status: 400 });
     }
@@ -72,9 +75,9 @@ export async function POST(req: NextRequest) {
     const bgSaved = saveUpload(bgBytes, `bgscene${bgPhoto.ext}`);
     // Persist the generated scene into the background library so it's selectable
     // in the picker and reusable across fits.
-    const existingBg = db.prepare('SELECT id FROM background_asset WHERE image_path = ? AND archived = 0 LIMIT 1').get(bgSaved.path) as { id: number } | undefined;
+    const existingBg = db.prepare('SELECT id FROM background_asset WHERE image_path = ? AND archived = 0 AND owner_id = ? LIMIT 1').get(bgSaved.path, owner) as { id: number } | undefined;
     if (!existingBg) {
-      db.prepare('INSERT INTO background_asset (image_path, source, label) VALUES (?, ?, ?)').run(bgSaved.path, 'generated', scene);
+      db.prepare('INSERT INTO background_asset (image_path, source, label, owner_id) VALUES (?, ?, ?, ?)').run(bgSaved.path, 'generated', scene, owner);
     }
     logCall('image', 'background-generate', { model: bgResult.model, ms: Date.now() - t0, ok: true, cost: bgResult.costUsd });
 
@@ -123,4 +126,4 @@ export async function POST(req: NextRequest) {
     logCall('image', 'background-generate', { ms: Date.now() - t0, ok: false, error: redactSecrets(errText(err)).slice(0, 300) });
     return NextResponse.json({ error: 'background generation failed', code: 'background_failed' }, { status: 500 });
   }
-}
+});

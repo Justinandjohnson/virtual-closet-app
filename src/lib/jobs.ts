@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import { getDb, getDbAsync } from './db';
+import { currentOwner, withOwner } from './owner';
 import { readFile, saveOutput } from './storage';
 import { getProvider } from './providers';
 import { agentTryOnPrompt } from './agent';
@@ -13,20 +15,40 @@ function sha1(s: string): string {
   return createHash('sha1').update(s).digest('hex').slice(0, 10);
 }
 
-export async function runTryOnJob(jobId: number): Promise<void> {
+type JobRow = {
+  id: number;
+  recipe_id: number;
+  provider: string;
+  model: string;
+  prompt: string;
+  params: string;
+  operation_id: string | null;
+  status: string;
+  owner_id: string;
+};
+
+export async function runTryOnJob(jobId: number, ownerId: string): Promise<void> {
   const db = await getDbAsync();
-  const job = db.prepare('SELECT * FROM try_on_job WHERE id = ?').get(jobId) as
-    | { id: number; recipe_id: number; provider: string; model: string; prompt: string; params: string; operation_id: string | null; status: string }
-    | undefined;
+  const job = db.prepare('SELECT * FROM try_on_job WHERE id = ? AND owner_id = ?').get(jobId, ownerId) as JobRow | undefined;
   if (!job) return;
+  // The queue drains long after the request that scheduled it returned, so the
+  // request's owner context is gone by now. Re-enter the owner the job was
+  // created under, so storage, provider keys and every statement below resolve
+  // for that account rather than for whoever happens to be running.
+  await withOwner(job.owner_id, () => execTryOnJob(db, job));
+}
+
+async function execTryOnJob(db: Database.Database, job: JobRow): Promise<void> {
+  const owner = job.owner_id;
+  const jobId = job.id;
   const jobStart = Date.now();
   const trace = `job:${jobId}`;
 
-  const claimed = db.prepare("UPDATE try_on_job SET status = 'running', updated_at = datetime('now') WHERE id = ? AND status = 'queued'").run(jobId);
+  const claimed = db.prepare("UPDATE try_on_job SET status = 'running', updated_at = datetime('now') WHERE id = ? AND status = 'queued' AND owner_id = ?").run(jobId, owner);
   if (claimed.changes === 0) return;
 
   try {
-    const recipe = db.prepare('SELECT * FROM outfit_recipe WHERE id = ?').get(job.recipe_id) as
+    const recipe = db.prepare('SELECT * FROM outfit_recipe WHERE id = ? AND owner_id = ?').get(job.recipe_id, owner) as
       | { id: number; name: string; aesthetic: string; slots: string; background: string; garment_refs: string }
       | undefined;
     if (!recipe) throw new Error(`recipe ${job.recipe_id} not found`);
@@ -44,8 +66,8 @@ export async function runTryOnJob(jobId: number): Promise<void> {
     const ids = slotEntries.map(([, id]) => id);
     const items: Record<number, { id: number; image_path: string; category: string; colors: string; material: string; notes: string; description: string; garments: string }> = {};
     if (ids.length) {
-      const stmt = db.prepare("SELECT id, image_path, category, colors, material, notes, description, COALESCE(garments,'[]') AS garments FROM closet_item WHERE id IN (" + ids.map(() => '?').join(',') + ') AND archived = 0');
-      for (const row of stmt.all(...ids) as Array<{ id: number; image_path: string; category: string; colors: string; material: string; notes: string; description: string; garments: string }>)
+      const stmt = db.prepare("SELECT id, image_path, category, colors, material, notes, description, COALESCE(garments,'[]') AS garments FROM closet_item WHERE id IN (" + ids.map(() => '?').join(',') + ') AND archived = 0 AND owner_id = ?');
+      for (const row of stmt.all(...ids, owner) as Array<{ id: number; image_path: string; category: string; colors: string; material: string; notes: string; description: string; garments: string }>)
         items[row.id] = row;
     }
 
@@ -67,12 +89,18 @@ export async function runTryOnJob(jobId: number): Promise<void> {
       if (name) background = { kind: 'scene', imagePath: name };
     }
 
-    const profile = db.prepare('SELECT id FROM user_profile ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+    const profile = db.prepare('SELECT id FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as { id: number } | undefined;
     let referenceImagePath = '';
     if (profile) {
-      const ref = db.prepare('SELECT path FROM reference_image WHERE profile_id = ? AND active = 1 ORDER BY id DESC LIMIT 1').get(profile.id) as { path: string } | undefined;
+      const ref = db.prepare('SELECT path FROM reference_image WHERE profile_id = ? AND active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1').get(profile.id, owner) as { path: string } | undefined;
       if (ref) referenceImagePath = ref.path;
     }
+
+    const body = profile
+      ? (db.prepare('SELECT height_cm, weight_kg, build, fit_prefs FROM user_profile WHERE id = ? AND owner_id = ?').get(profile.id, owner) as
+          | { height_cm: number | null; weight_kg: number | null; build: string | null; fit_prefs: string | null }
+          | undefined)
+      : undefined;
 
     const input: TryOnInput = {
       referenceImagePath,
@@ -117,10 +145,10 @@ export async function runTryOnJob(jobId: number): Promise<void> {
         ...(background.kind === 'scene' ? [{ slot: 'background', category: 'background', imagePath: background.imagePath }] : []),
       ],
       bodyProfile: {
-        heightCm: profile ? (db.prepare('SELECT height_cm FROM user_profile WHERE id = ?').get(profile.id) as { height_cm: number | null }).height_cm : null,
-        weightKg: profile ? (db.prepare('SELECT weight_kg FROM user_profile WHERE id = ?').get(profile.id) as { weight_kg: number | null }).weight_kg : null,
-        build: profile ? (db.prepare('SELECT build FROM user_profile WHERE id = ?').get(profile.id) as { build: string }).build : '',
-        fitPrefs: profile ? (db.prepare('SELECT fit_prefs FROM user_profile WHERE id = ?').get(profile.id) as { fit_prefs: string }).fit_prefs : '',
+        heightCm: body?.height_cm ?? null,
+        weightKg: body?.weight_kg ?? null,
+        build: body?.build ?? '',
+        fitPrefs: body?.fit_prefs ?? '',
       },
       prompt: undefined,
       seed: undefined,
@@ -154,11 +182,12 @@ export async function runTryOnJob(jobId: number): Promise<void> {
         'Place the person standing in that exact scene, full body, at a natural scale, with matching perspective, lighting, and contact shadows. ' +
         'The original background from IMAGE 1 must be removed entirely — do not keep any part of it. Do not treat the last image as clothing and do not copy any person from it.';
     }
-    db.prepare("UPDATE try_on_job SET prompt = ?, params = ?, provider = ? WHERE id = ?").run(
+    db.prepare("UPDATE try_on_job SET prompt = ?, params = ?, provider = ? WHERE id = ? AND owner_id = ?").run(
       input.prompt,
       JSON.stringify({ agentPrompt: built.agent }),
       job.provider || 'openrouter',
-      jobId
+      jobId,
+      owner
     );
 
     const provider = getProvider(job.provider || 'openrouter');
@@ -181,18 +210,18 @@ export async function runTryOnJob(jobId: number): Promise<void> {
 
     const lookInfo = db
       .prepare(
-        'INSERT INTO generated_look (job_id, image_path, recipe_snapshot, input_hashes, provider_meta, alt_text) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO generated_look (job_id, image_path, recipe_snapshot, input_hashes, provider_meta, alt_text, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(jobId, saved.path, JSON.stringify(recipeSnapshot), JSON.stringify(inputHashes), JSON.stringify(result.meta), `Try-on look for ${recipe.name}`);
+      .run(jobId, saved.path, JSON.stringify(recipeSnapshot), JSON.stringify(inputHashes), JSON.stringify(result.meta), `Try-on look for ${recipe.name}`, owner);
 
     const totalCostUsd = result.costUsd == null && built.costUsd == null ? null : (result.costUsd ?? 0) + (built.costUsd ?? 0);
-    db.prepare("UPDATE try_on_job SET status = 'succeeded', error = NULL, output_artifact_id = ?, cost_usd = ?, model = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(lookInfo.lastInsertRowid, totalCostUsd, result.model, jobId);
+    db.prepare("UPDATE try_on_job SET status = 'succeeded', error = NULL, output_artifact_id = ?, cost_usd = ?, model = ?, updated_at = datetime('now') WHERE id = ? AND owner_id = ?")
+      .run(lookInfo.lastInsertRowid, totalCostUsd, result.model, jobId, owner);
     recordOperation(job.operation_id || '', 'generate', 'completed', { jobId, lookId: Number(lookInfo.lastInsertRowid) }, jobId);
     logCall('job', 'try-on', { trace, model: result.model, ms: Date.now() - jobStart, ok: true, cost: totalCostUsd ?? undefined, detail: { slots: Object.keys(slotMap).length, promptCostUsd: built.costUsd, generationCostUsd: result.costUsd } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    db.prepare("UPDATE try_on_job SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ? AND status = 'running'").run(msg.slice(0, 2000), jobId);
+    db.prepare("UPDATE try_on_job SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ? AND status = 'running' AND owner_id = ?").run(msg.slice(0, 2000), jobId, owner);
     recordOperation(job.operation_id || '', 'generate', 'uncertain', { jobId }, jobId, msg.slice(0, 500));
     logCall('job', 'try-on', { trace, model: job.model, ms: Date.now() - jobStart, ok: false, error: msg.slice(0, 500) });
   }
@@ -200,9 +229,10 @@ export async function runTryOnJob(jobId: number): Promise<void> {
 
 export function getReferenceImageBuffer(): Buffer | null {
   const db = getDb();
-  const profile = db.prepare('SELECT id FROM user_profile ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+  const owner = currentOwner();
+  const profile = db.prepare('SELECT id FROM user_profile WHERE owner_id = ? ORDER BY id LIMIT 1').get(owner) as { id: number } | undefined;
   if (!profile) return null;
-  const ref = db.prepare('SELECT path FROM reference_image WHERE profile_id = ? AND active = 1 ORDER BY id DESC LIMIT 1').get(profile.id) as { path: string } | undefined;
+  const ref = db.prepare('SELECT path FROM reference_image WHERE profile_id = ? AND active = 1 AND owner_id = ? ORDER BY id DESC LIMIT 1').get(profile.id, owner) as { path: string } | undefined;
   if (!ref) return null;
   return readFile('uploads', ref.path);
 }

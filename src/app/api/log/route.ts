@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { log } from '@/lib/logger';
+import { withOwner } from '@/lib/route';
 
 // Lightweight client -> server log sink, used to record realtime voice tool
 // calls (which otherwise happen entirely in the browser) so they're visible in
 // the pipeline trace and data/logs/app.log.
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const diagnosticEvents = new Set([
@@ -32,4 +33,4 @@ export async function POST(req: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});

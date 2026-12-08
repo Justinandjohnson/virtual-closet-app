@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { appendMemory } from '@/lib/memory';
+import { withOwner } from '@/lib/route';
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Record<string, unknown>;
     const conversation = typeof body.conversation === 'string' && body.conversation ? body.conversation.slice(0, 120) : 'default';
@@ -12,4 +13,4 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'could not save the reply', code: 'memory_write_failed' }, { status: 500 });
   }
-}
+});

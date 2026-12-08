@@ -4,6 +4,8 @@ import { getDb } from '@/lib/db';
 import { logCall, newTrace } from '@/lib/logger';
 import { spendGuard } from '@/app/api/_lib/access';
 import { errText, redactSecrets } from '@/app/api/_lib/guards';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 // A provider failure is NOT a normal reply: it must not be rendered as the
 // assistant's answer, written to conversation memory, or counted as a
@@ -34,21 +36,22 @@ function failureCode(status: number): string {
 // that produced a reply). Idempotent on (operation_id, surface).
 function recordFailedMetric(operationId: string, startedAt: number): void {
   try {
+    const owner = currentOwner();
     getDb()
       .prepare(
-        `INSERT INTO agent_metric (operation_id, surface, total_ms, failure_count, rejected_count)
-         VALUES (?, 'text', ?, 1, 0)
+        `INSERT INTO agent_metric (operation_id, surface, total_ms, failure_count, rejected_count, owner_id)
+         VALUES (?, 'text', ?, 1, 0, ?)
          ON CONFLICT(operation_id, surface) DO UPDATE SET
            total_ms = excluded.total_ms,
            failure_count = excluded.failure_count`
       )
-      .run(operationId, Math.max(0, Date.now() - startedAt));
+      .run(operationId, Math.max(0, Date.now() - startedAt), owner);
   } catch {
     // metrics must never mask the real error
   }
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withOwner(async function POST(req: NextRequest) {
   const startedAt = Date.now();
   const trace = newTrace('agent');
   // Every turn is a paid model call (plus vision/tool calls). Gate first.
@@ -103,4 +106,4 @@ export async function POST(req: NextRequest) {
       { status, headers: status === 429 ? { 'Retry-After': '5' } : undefined }
     );
   }
-}
+});

@@ -10,10 +10,12 @@ import {
   runDecompose,
   sweepStaleDecompose,
 } from '@/app/api/_lib/work';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 // A batch restart is skipped while one is already draining. The marker lives on
 // globalThis so a dev reload / separate route bundle cannot start a second one.
-export async function POST(_req: NextRequest) {
+export const POST = withOwner(async function POST(_req: NextRequest) {
   // A batch is one paid vision call per item: gate before claiming the batch.
   const gate = spendGuard();
   if (gate) return NextResponse.json(gate.body, { status: gate.status });
@@ -27,17 +29,19 @@ export async function POST(_req: NextRequest) {
     sweepStaleDecompose();
 
     const db = getDb();
+    const owner = currentOwner();
     // Items that still need a breakdown: never attempted, previously failed, or
     // recorded as having no garments extracted yet.
     const rows = db
       .prepare(
         `SELECT id FROM closet_item
          WHERE archived = 0
+           AND owner_id = ?
            AND (decompose_status IS NULL
                 OR decompose_status IN ('none','failed')
                 OR COALESCE(garments,'[]') = '[]')`
       )
-      .all() as { id: number }[];
+      .all(owner) as { id: number }[];
     const ids = rows.map((r) => r.id);
 
     if (ids.length === 0) {
@@ -45,7 +49,7 @@ export async function POST(_req: NextRequest) {
     }
 
     const placeholders = ids.map(() => '?').join(',');
-    db.prepare(`UPDATE closet_item SET decompose_status='queued' WHERE id IN (${placeholders})`).run(...ids);
+    db.prepare(`UPDATE closet_item SET decompose_status='queued' WHERE id IN (${placeholders}) AND owner_id = ?`).run(...ids, owner);
 
     markDecomposeBatchStarted();
     // Fire-and-forget: return immediately, drain the ids with a 3-worker pool.
@@ -55,7 +59,7 @@ export async function POST(_req: NextRequest) {
         while (next < ids.length) {
           const id = ids[next++];
           try {
-            await runDecompose(id);
+            await runDecompose(id, owner);
           } catch (err) {
             // runDecompose already marks the row failed; log so a batch that
             // dies is visible instead of silently leaving rows queued.
@@ -75,4 +79,4 @@ export async function POST(_req: NextRequest) {
     logCall('vision', 'decompose-batch', { ok: false, error: redactSecrets(errText(err)).slice(0, 200) });
     return NextResponse.json({ error: 'decompose batch failed', code: 'decompose_failed' }, { status: 500 });
   }
-}
+});

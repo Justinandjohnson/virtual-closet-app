@@ -39,6 +39,7 @@ function row(accountId: string): {
   key_hint: string | null;
   key_cipher: string | null;
   limit_usd: number;
+  remaining_usd: number | null;
 } | undefined {
   return getDb().prepare('SELECT * FROM account_wallet WHERE account_id = ?').get(accountId) as any;
 }
@@ -63,6 +64,39 @@ export async function ensureWallet(accountId: string, email: string): Promise<vo
       'INSERT INTO account_wallet (account_id, mode, key_hash, key_hint, key_cipher, limit_usd) VALUES (?, ?, ?, ?, ?, ?)'
     )
     .run(accountId, 'granted', body.data?.hash ?? null, body.key.slice(-4), seal(body.key), limit);
+}
+
+/**
+ * Sync read of the account's sealed key, for `cfg()` on the provider path.
+ * Deliberately does no network I/O: the ceiling is enforced by OpenRouter on
+ * the call itself, so a stale local reading can never overspend. Returns null
+ * for an account with no wallet yet, which sends the caller to the fallback.
+ */
+export function storedKey(ownerId: string): string | null {
+  const r = row(ownerId);
+  if (!r || !r.key_cipher) return null;
+  try {
+    return unseal(r.key_cipher);
+  } catch {
+    return null;
+  }
+}
+
+export const CREDIT_EXHAUSTED_MESSAGE =
+  'Your free credit is used up. Add your own OpenRouter key to keep going.';
+
+/**
+ * Sync guard on the provider path: refuse a paid call once the cached balance
+ * is spent, so people get that sentence instead of an opaque provider error.
+ * Reads the cache written by `usage()`; OpenRouter remains the real ceiling, so
+ * a cache that is stale in the other direction cannot let anyone overspend.
+ */
+export function assertCredit(ownerId: string): void {
+  const r = row(ownerId);
+  if (!r || r.mode !== 'granted') return;
+  if (typeof r.remaining_usd === 'number' && r.remaining_usd <= 0) {
+    throw Object.assign(new Error(CREDIT_EXHAUSTED_MESSAGE), { status: 402, code: 'credit_exhausted' });
+  }
 }
 
 /**

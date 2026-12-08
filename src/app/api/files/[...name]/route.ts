@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { NextRequest } from 'next/server';
 import { mimeForName, resolveFilePath } from '@/lib/storage';
+import { withOwner } from '@/lib/route';
 
 // Only raster photos may render inline out of `uploads`. Everything else there
 // (a legacy .svg, a stray .mp4, an unknown extension) is served as a download so
@@ -21,7 +22,7 @@ async function bodyStream(full: string, start?: number, end?: number): Promise<R
   return Readable.toWeb(node) as unknown as ReadableStream<Uint8Array>;
 }
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
+export const GET = withOwner(async function GET(req: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
   try {
     const { name: segments } = await params;
     const kind = segments[0];
@@ -114,7 +115,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ name
     // Never echo an fs error: it embeds the absolute install path.
     return jsonError({ error: 'could not read this file', code: 'file_read_failed' }, 500);
   }
-}
+});
 
 function notFound() {
   return jsonError({ error: 'Not found', code: 'file_not_found' }, 404);

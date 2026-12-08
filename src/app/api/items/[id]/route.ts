@@ -3,18 +3,21 @@ import { getDb } from '@/lib/db';
 import { fileUrl } from '@/lib/storage';
 import { CATEGORIES } from '@/lib/types';
 import type { ClosetItemRow } from '@/lib/types';
+import { withOwner } from '@/lib/route';
+import { currentOwner } from '@/lib/owner';
 
 function withImageUrl(row: ClosetItemRow) {
   return { ...row, imageUrl: fileUrl('uploads', row.image_path) };
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = withOwner(async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const { id } = await params;
     const body: Record<string, unknown> = await req.json();
 
-    const existing = db.prepare('SELECT * FROM closet_item WHERE id = ?').get(id) as ClosetItemRow | undefined;
+    const existing = db.prepare('SELECT * FROM closet_item WHERE id = ? AND owner_id = ?').get(id, owner) as ClosetItemRow | undefined;
     if (!existing) {
       return NextResponse.json({ error: 'item not found' }, { status: 404 });
     }
@@ -53,25 +56,26 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json(withImageUrl(existing));
     }
 
-    vals.push(id);
-    db.prepare(`UPDATE closet_item SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    vals.push(id, owner);
+    db.prepare(`UPDATE closet_item SET ${sets.join(', ')} WHERE id = ? AND owner_id = ?`).run(...vals);
 
-    const row = db.prepare('SELECT * FROM closet_item WHERE id = ?').get(id) as ClosetItemRow;
+    const row = db.prepare('SELECT * FROM closet_item WHERE id = ? AND owner_id = ?').get(id, owner) as ClosetItemRow;
     return NextResponse.json(withImageUrl(row));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = withOwner(async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const db = getDb();
+    const owner = currentOwner();
     const { id } = await params;
-    db.prepare('UPDATE closet_item SET archived = 1 WHERE id = ?').run(id);
+    db.prepare('UPDATE closet_item SET archived = 1 WHERE id = ? AND owner_id = ?').run(id, owner);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
-}
+});
